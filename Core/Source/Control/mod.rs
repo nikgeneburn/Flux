@@ -226,6 +226,12 @@ impl App {
             Err(1223) => {}
             Err(Code) => {
                 Tab.State = LoadState::Failed(crate::FileSystem::ErrorText(Code));
+                let Denied = Code == windows::Win32::Foundation::ERROR_ACCESS_DENIED.0;
+                if let (true, Location::Directory(Folder)) = (Denied, Tab.Location.clone()) {
+                    if Index == self.Panes[Pane].Active && Pane == self.ActivePane && self.Overlay.is_none() && !Platform::Integration::Elevated() {
+                        self.OfferElevation(Folder);
+                    }
+                }
             }
         }
         if Pane == self.ActivePane {

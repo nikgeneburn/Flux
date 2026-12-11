@@ -41,7 +41,7 @@ pub enum MenuAction {
     Sort(SortKey),
     Settings,
     Choice(u32),
-    Shell { Token: u64, Command: u32, Usage: String },
+    Shell { Token: u64, Command: u32, Usage: String, Help: String },
 }
 
 #[derive(Clone, Debug)]
@@ -110,7 +110,10 @@ pub struct MenuState {
 }
 
 impl MenuState {
-    fn Level(&self, Level: usize) -> &[MenuEntry] {
+    pub fn Level(&self, Level: usize) -> &[MenuEntry] {
+        if Level > self.Open.len() {
+            return &[];
+        }
         let mut Entries: &[MenuEntry] = &self.Entries;
         for &Index in self.Open.iter().take(Level) {
             match Entries.get(Index) {
@@ -142,6 +145,7 @@ impl App {
         if Entries.is_empty() {
             return;
         }
+        self.HideTip();
         self.Overlay = Some(Overlay::Menu(MenuState { Purpose, Entries, X, Y, Open: Vec::new(), Selected: vec![None], Token: 0 }));
         self.Focus = Focus::Overlay;
         self.Invalidate();
@@ -195,6 +199,7 @@ impl App {
             Entries.push(Run(self, "Rename", 0xE8AC, Command::Rename).Enable(Single));
             Entries.push(Run(self, "Delete", 0xE74D, Command::Delete));
             Entries.push(Run(self, "Delete permanently", 0xE74D, Command::DeletePermanently).Dangerous());
+            Entries.push(Run(self, "Secure delete", 0xE72E, Command::SecureDelete).Dangerous());
             Entries.push(MenuEntry::Separator());
             if Single && AllFolders {
                 let Pinned = self.Session.IsFavorite(&Items[0]);
@@ -242,7 +247,7 @@ impl App {
         if Directory.is_some() {
             Entries.push(MenuEntry::Item("Copy current folder path", 0xE71B, MenuAction::CopyDirectory));
             for Kind in &Terminals {
-                Entries.push(MenuEntry::Item(&format!("Open in {}", Kind.Label()), 0xE756, MenuAction::Terminal(*Kind)));
+                Entries.push(MenuEntry::Item(&format!("Open in {}", Kind.Label()), 0xE756, MenuAction::CurrentTerminal(*Kind)));
             }
             Entries.push(MenuEntry::Item("Open in File Explorer", 0xEC50, MenuAction::ExplorerHere));
             Entries.push(MenuEntry::Separator());
@@ -473,7 +478,7 @@ impl App {
                 }
             }
             MenuAction::Choice(Choice) => self.OnMenuChoice(Purpose, Choice),
-            MenuAction::Shell { Token, Command, Usage } => {
+            MenuAction::Shell { Token, Command, Usage, .. } => {
                 if let MenuPurpose::Context { ScreenX, ScreenY, .. } = Purpose {
                     self.InvokeShellCommand(Token, Command, ScreenX, ScreenY);
                     self.RecordShellUsage(&Usage);
@@ -630,7 +635,7 @@ fn DrawPanel(App: &mut App, Entries: &[MenuEntry], X: f32, Y: f32, Level: u8, Hi
         } else if !Entry.Shortcut.is_empty() {
             App.Draw.Label(&Entry.Shortcut, Style::Small, Rect { Right: Row.Right - 10.0, ..Row }, Colors.TextFaint, Align::Right);
         }
-        App.Hits.Push(Row, Target);
+        App.Hits.Push(Rect { Bottom: Row.Bottom.min(Panel.Bottom), ..Row }, Target);
     }
     App.Draw.PopClip();
     (Panel, Rows)
@@ -648,20 +653,20 @@ pub fn DrawMenu(App: &mut App) {
             }
         }
     }
-    let Some(Overlay::Menu(State)) = &App.Overlay else { return };
-    let (X, Y) = (State.X, State.Y);
-    let Open = State.Open.clone();
-    let Selected = State.Selected.clone();
-    let Levels: Vec<Vec<MenuEntry>> = (0..=Open.len()).map(|Level| State.Level(Level).to_vec()).collect();
-    let (mut Panel, mut Rows) = DrawPanel(App, &Levels[0], X, Y, 0, Selected.first().copied().flatten(), Open.first().copied());
-    for Level in 1..Levels.len() {
-        let Children = &Levels[Level];
-        let Some(Row) = Rows.get(Open[Level - 1]).copied() else { break };
-        let (ChildWidth, _) = PanelSize(App, Children);
-        let ChildX = if Panel.Right + ChildWidth - 4.0 < App.Width { Panel.Right - 4.0 } else { (Panel.Left - ChildWidth + 4.0).max(4.0) };
-        let Highlight = Selected.get(Level).copied().flatten();
-        (Panel, Rows) = DrawPanel(App, Children, ChildX, Row.Top - 4.0, Level as u8, Highlight, Open.get(Level).copied());
+    let Overlay = App.Overlay.take();
+    if let Some(Overlay::Menu(State)) = &Overlay {
+        let (mut Panel, mut Rows) = DrawPanel(App, &State.Entries, State.X, State.Y, 0, State.Selected.first().copied().flatten(), State.Open.first().copied());
+        for (Depth, &Index) in State.Open.iter().enumerate() {
+            let Some(Row) = Rows.get(Index).copied() else { break };
+            let Level = Depth + 1;
+            let Children = State.Level(Level);
+            let (ChildWidth, _) = PanelSize(App, Children);
+            let ChildX = if Panel.Right + ChildWidth - 4.0 < App.Width { Panel.Right - 4.0 } else { (Panel.Left - ChildWidth + 4.0).max(4.0) };
+            let Highlight = State.Selected.get(Level).copied().flatten();
+            (Panel, Rows) = DrawPanel(App, Children, ChildX, Row.Top - 4.0, Level as u8, Highlight, State.Open.get(Level).copied());
+        }
     }
+    App.Overlay = Overlay;
 }
 
 fn Step(Entries: &[MenuEntry], From: Option<usize>, Forward: bool) -> Option<usize> {

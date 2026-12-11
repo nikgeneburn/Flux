@@ -18,8 +18,6 @@ fn main() {
     if Arguments.get(1).map(String::as_str) == Some(Diagnostics::MonitorArgument) {
         std::process::exit(Diagnostics::RunMonitor(&Arguments));
     }
-    let Paths = AppPaths::Discover();
-    let Preferences = Settings::Load(&Paths.SettingsFile());
     if let Some(Register) = Arguments.iter().find_map(|Item| match Item.as_str() {
         "--register-shell" => Some(true),
         "--unregister-shell" => Some(false),
@@ -27,10 +25,27 @@ fn main() {
     }) {
         std::process::exit(ShellRegistration(Register));
     }
-    let IsTool = Arguments.iter().any(|Item| matches!(Item.as_str(), "--benchmark" | "--generate" | "--bench-ui" | "--new-window"));
-    if !IsTool && Preferences.ReuseWindow && Platform::Integration::ForwardToRunningInstance(&Platform::Integration::ForwardText(&Arguments)) {
-        std::process::exit(0);
-    }
+    let Paths = match AppPaths::Discover() {
+        Ok(Paths) => Paths,
+        Err(Message) => {
+            Platform::ShowError(None, "Flux", &Message);
+            std::process::exit(1);
+        }
+    };
+    let Preferences = Settings::Load(&Paths.SettingsFile());
+    let IsTool = Arguments.iter().any(|Item| matches!(Item.as_str(), "--benchmark" | "--generate" | "--bench-ui"));
+    let Launch = if IsTool {
+        None
+    } else {
+        match Platform::Integration::Arrange(Preferences.ReuseWindow, &Arguments, Paths.SessionFile()) {
+            Ok(Platform::Integration::Startup::Forwarded) => return,
+            Ok(Platform::Integration::Startup::Window(Launch)) => Some(Launch),
+            Err(Message) => {
+                Platform::ShowError(None, "Flux", &Message);
+                std::process::exit(1);
+            }
+        }
+    };
     Diagnostics::Install(CrashOptions { CrashDirectory: Paths.CrashDirectory(), UseMonitor: Preferences.CrashMonitor, FullMemoryDump: Preferences.FullMemoryDump });
     if !IsTool {
         Platform::Integration::ApplyTaskbarIdentity();
@@ -48,7 +63,7 @@ fn main() {
             std::process::exit(1);
         }
     }
-    let Code = Application::Run(&Arguments);
+    let Code = Application::Run(&Arguments, Paths, Preferences, Launch);
     unsafe { OleUninitialize() };
     std::process::exit(Code);
 }

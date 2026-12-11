@@ -75,6 +75,11 @@ impl App {
             }
             Command::Delete => self.DeleteTargets(false),
             Command::DeletePermanently => self.DeleteTargets(true),
+            Command::SecureDelete => self.SecureDeleteTargets(),
+            Command::RestartAsAdministrator => {
+                let Folder = self.CurrentDirectory(Pane);
+                self.RestartElevated(Folder);
+            }
             Command::NewFolder => self.CreateItem(true),
             Command::NewFile => self.CreateItem(false),
             Command::Copy | Command::Cut => {
@@ -398,6 +403,18 @@ impl App {
                     self.StartOperation(Request::DeletePermanently(Items), Purpose::Normal);
                 }
             }
+            PromptPurpose::SecureDelete(Items) => {
+                if Button == Some(0) {
+                    self.StartOperation(Request::SecureDelete(Items), Purpose::Normal);
+                }
+            }
+            PromptPurpose::Elevate(Folder) => {
+                if Button == Some(0) {
+                    self.CloseOverlay();
+                    self.RestartElevated(Some(Folder));
+                    return;
+                }
+            }
             PromptPurpose::Collision(Identifier) => {
                 let Choice = match Button {
                     Some(0) => CollisionChoice::Replace,
@@ -452,6 +469,61 @@ impl App {
             _ => format!("Permanently delete {} items?\nThis cannot be undone.", Items.len()),
         };
         self.ShowPrompt(Prompt::New("Delete permanently", &Message, &["Delete", "Cancel"], PromptPurpose::DeletePermanently(Items)).Dangerous());
+    }
+
+    pub fn SecureDeleteTargets(&mut self) {
+        let Tab = self.Tab(self.ActivePane);
+        let Items = Tab.TargetPaths();
+        if Items.is_empty() {
+            return;
+        }
+        if Tab.Listing.Archive.is_some() {
+            self.Inform("Secure delete is not available inside archives");
+            return;
+        }
+        let Target = match Items.as_slice() {
+            [Single] => format!("\"{}\"", Single.display()),
+            _ => format!("{} items", Items.len()),
+        };
+        let Message = format!(
+            "Overwrite and delete {Target}?\n\nFlux writes zeros, ones, then random bytes to local files and their data streams, including files inside selected folders. It reads back the random pass before deleting each item. Links are not followed.\n\nThis cannot be undone. Do not add links or edit these items while deletion runs. An error or cancellation may leave files partly overwritten. SSDs and copy-on-write storage can retain earlier data. Snapshots and backups are not erased."
+        );
+        let mut Question = Prompt::New("Secure delete", &Message, &["Secure delete", "Cancel"], PromptPurpose::SecureDelete(Items)).Dangerous();
+        Question.Default = 1;
+        self.ShowPrompt(Question);
+    }
+
+    pub fn OfferElevation(&mut self, Folder: PathBuf) {
+        let Message = format!("Windows denied access to \"{}\".\n\nRestart Flux as administrator to open it? Your tabs stay open.", Folder.display());
+        self.ShowPrompt(Prompt::New("Access denied", &Message, &["Restart as administrator", "Cancel"], PromptPurpose::Elevate(Folder)));
+    }
+
+    pub fn RestartElevated(&mut self, Folder: Option<PathBuf>) {
+        if crate::Platform::Integration::Elevated() {
+            self.Inform("Flux is already running as administrator");
+            return;
+        }
+        if !self.Operations.is_empty() {
+            self.Inform("Wait for the running file operations to finish, then try again");
+            return;
+        }
+        let Sink = self.Sink.clone();
+        let Started = crate::Services::Workers::Spawn("Elevate", move || {
+            let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+            Sink.Send(crate::Application::Event::Elevation(crate::Platform::Integration::RestartElevated(Folder.as_deref())));
+        });
+        match Started {
+            Ok(_) => self.Inform("Restarting Flux as administrator…"),
+            Err(Error) => self.Fail("Could not restart as administrator", &Error.to_string()),
+        }
+    }
+
+    pub fn OnElevation(&mut self, Result: Result<bool, String>) {
+        match Result {
+            Ok(true) => {}
+            Ok(false) => self.Inform("Administrator rights were not granted"),
+            Err(Message) => self.Fail("Could not restart as administrator", &Message),
+        }
     }
 
     pub fn CreateItem(&mut self, Folder: bool) {

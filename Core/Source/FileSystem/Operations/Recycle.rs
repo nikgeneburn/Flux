@@ -252,7 +252,7 @@ pub(super) fn Touches(Work: &Request) -> bool {
     match Work {
         Request::CopyInto { Sources, .. } | Request::MoveInto { Sources, .. } => Sources.iter().any(|Item| Inside(Item)),
         Request::MovePairs(Pairs) => Pairs.iter().any(|(From, To)| Inside(From) || Inside(To)),
-        Request::Recycle(Items) | Request::DeletePermanently(Items) => Items.iter().any(|Item| Inside(Item)),
+        Request::Recycle(Items) | Request::DeletePermanently(Items) | Request::SecureDelete(Items) => Items.iter().any(|Item| Inside(Item)),
         Request::CreateFolder(Item) | Request::CreateFile(Item) => Inside(Item),
     }
 }
@@ -266,7 +266,7 @@ pub(super) fn Archive(Worker: &mut Engine, Work: &Request, Owner: isize) {
     let Affected: Vec<PathBuf> = match Work {
         Request::CopyInto { Sources, .. } | Request::MoveInto { Sources, .. } => Sources.clone(),
         Request::MovePairs(Pairs) => Pairs.iter().map(|(From, _)| From.clone()).collect(),
-        Request::Recycle(Items) | Request::DeletePermanently(Items) => Items.clone(),
+        Request::Recycle(Items) | Request::DeletePermanently(Items) | Request::SecureDelete(Items) => Items.clone(),
         Request::CreateFolder(Item) | Request::CreateFile(Item) => vec![Item.clone()],
     };
     State.AddTotals(Affected.len() as u64, 0);
@@ -331,6 +331,11 @@ pub(super) fn Archive(Worker: &mut Engine, Work: &Request, Owner: isize) {
             for Item in Items {
                 let Result = ShellItemOf(Item).and_then(|Target| unsafe { Shell.DeleteItem(&Target, None) });
                 Queue(Item, Result, Worker);
+            }
+        }
+        Request::SecureDelete(Items) => {
+            for Item in Items {
+                Worker.FailText(Item, "Secure delete is not available inside archives");
             }
         }
         Request::CreateFolder(Item) | Request::CreateFile(Item) => {

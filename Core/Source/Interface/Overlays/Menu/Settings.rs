@@ -9,6 +9,7 @@ use crate::Services::Config::ViewMode;
 #[derive(Default)]
 pub struct SettingsView {
     pub Scroll: f32,
+    DefaultManager: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -44,13 +45,13 @@ enum Control {
 struct SettingRow {
     Section: Option<&'static str>,
     Label: &'static str,
-    Detail: String,
-    Value: Control,
+    Detail: &'static str,
+    Value: fn(&App) -> Control,
     Action: SettingAction,
 }
 
-fn Row(Section: Option<&'static str>, Label: &'static str, Detail: &str, Value: Control, Action: SettingAction) -> SettingRow {
-    SettingRow { Section, Label, Detail: Detail.to_string(), Value, Action }
+const fn Row(Section: Option<&'static str>, Label: &'static str, Detail: &'static str, Value: fn(&App) -> Control, Action: SettingAction) -> SettingRow {
+    SettingRow { Section, Label, Detail, Value, Action }
 }
 
 fn TerminalLabel(App: &App) -> String {
@@ -61,43 +62,72 @@ fn TerminalLabel(App: &App) -> String {
     }
 }
 
-fn Rows(App: &App) -> Vec<SettingRow> {
-    let Settings = &App.Settings;
-    vec![
-        Row(Some("Appearance"), "Theme", "Dark, Light, System, or a theme file from the Themes folder", Control::Choice(Settings.Theme.clone()), SettingAction::Theme),
-        Row(None, "Density", "Row height and spacing", Control::Choice(format!("{:?}", Settings.Density)), SettingAction::Density),
-        Row(None, "Animations", "Panel slides, fades and hover transitions", Control::Toggle(Settings.Animations), SettingAction::Run(Command::ToggleAnimations)),
-        Row(None, "Smooth scrolling", "Interpolate wheel scrolling", Control::Toggle(Settings.SmoothScrolling), SettingAction::Run(Command::ToggleSmoothScrolling)),
-        Row(Some("Files"), "Show hidden items", "Items with the hidden attribute", Control::Toggle(Settings.ShowHidden), SettingAction::Run(Command::ToggleHidden)),
-        Row(None, "Show protected system files", "Hidden items that also carry the system attribute", Control::Toggle(Settings.ShowSystem), SettingAction::ShowSystem),
-        Row(None, "Folders first", "Keep folders above files when sorting", Control::Toggle(Settings.FoldersFirst), SettingAction::Run(Command::ToggleFoldersFirst)),
-        Row(None, "Folder sizes", "Total size of everything inside each folder, cached and kept up to date", Control::Toggle(Settings.FolderSizes), SettingAction::FolderSizes),
-        Row(None, "App actions in right-click menu", "On: 7-Zip, Git and other app actions appear directly, most used first. Off: grouped under App actions", Control::Toggle(Settings.ShellActionsInline), SettingAction::ShellInline),
-        Row(None, "Default view", "Layout used for new tabs", Control::Choice(Settings.DefaultView.Name().to_string()), SettingAction::DefaultView),
-        Row(Some("Layout"), "Sidebar", "Favorites, recent locations and drives", Control::Toggle(Settings.ShowSidebar), SettingAction::Run(Command::ToggleSidebar)),
-        Row(None, "Folder tree", "Expandable folder hierarchy in the sidebar", Control::Toggle(Settings.ShowFolderTree), SettingAction::Run(Command::ToggleFolderTree)),
-        Row(None, "Inspector", "Preview and details panel", Control::Toggle(Settings.ShowInspector), SettingAction::Run(Command::ToggleInspector)),
-        Row(None, "Dual pane", "Two independent panes side by side", Control::Toggle(Settings.DualPane), SettingAction::Run(Command::ToggleDualPane)),
-        Row(Some("Behavior"), "Restore last session", "Reopen tabs and window placement on start", Control::Toggle(Settings.RestoreSession), SettingAction::RestoreSession),
-        Row(None, "Default terminal", "Used by Open Terminal Here", Control::Choice(TerminalLabel(App)), SettingAction::Terminal),
-        Row(None, "Thumbnail cache", "Memory budget for decoded thumbnails", Control::Choice(format!("{} MB", Settings.ThumbnailCacheMegabytes)), SettingAction::ThumbnailCache),
-        Row(None, "Performance overlay", "Frame time, memory and CPU in the status bar", Control::Toggle(Settings.ShowPerformance), SettingAction::Run(Command::TogglePerformance)),
-        Row(Some("Windows integration"), "Default file manager", "Open folders, drives and Win+E in Flux instead of File Explorer", Control::Toggle(IsDefaultManager()), SettingAction::DefaultManager),
-        Row(None, "Open folders in existing window", "Folders opened from other apps become a new tab", Control::Toggle(Settings.ReuseWindow), SettingAction::ReuseWindow),
-        Row(Some("Updates"), "Check for updates automatically", "Ask when a new Flux release is published on GitHub", Control::Toggle(Settings.AutoUpdate), SettingAction::AutoUpdate),
-        Row(None, "Check for updates", &format!("Installed version {}", crate::Services::Update::CurrentVersion()), Control::Button("Check now"), SettingAction::CheckUpdates),
-        Row(Some("Diagnostics"), "Crash reporter process", "Out-of-process crash reports (applies after restart)", Control::Toggle(Settings.CrashMonitor), SettingAction::CrashMonitor),
-        Row(None, "Full memory dumps", "Larger dumps that may contain file names and contents", Control::Toggle(Settings.FullMemoryDump), SettingAction::FullDump),
-        Row(None, "Crash reports", "Open the crash report folder", Control::Button("Open"), SettingAction::Crashes),
-        Row(Some("Files and shortcuts"), "Keyboard shortcuts", "Edit Keybindings.ini; reload with Ctrl+Shift+R", Control::Button("Edit"), SettingAction::Keybindings),
-        Row(None, "Themes folder", "Create custom themes as .ini files", Control::Button("Open"), SettingAction::Themes),
-        Row(None, "Settings file", "All options in Settings.ini", Control::Button("Edit"), SettingAction::SettingsFile),
-    ]
+const Rows: &[SettingRow] = &[
+    Row(Some("Appearance"), "Theme", "Dark, Light, System, or a theme file from the Themes folder", |App| Control::Choice(App.Settings.Theme.clone()), SettingAction::Theme),
+    Row(None, "Density", "Row height and spacing", |App| Control::Choice(format!("{:?}", App.Settings.Density)), SettingAction::Density),
+    Row(None, "Animations", "Panel slides, fades and hover transitions", |App| Control::Toggle(App.Settings.Animations), SettingAction::Run(Command::ToggleAnimations)),
+    Row(None, "Smooth scrolling", "Interpolate wheel scrolling", |App| Control::Toggle(App.Settings.SmoothScrolling), SettingAction::Run(Command::ToggleSmoothScrolling)),
+    Row(Some("Files"), "Show hidden items", "Items with the hidden attribute", |App| Control::Toggle(App.Settings.ShowHidden), SettingAction::Run(Command::ToggleHidden)),
+    Row(None, "Show protected system files", "Hidden items that also carry the system attribute", |App| Control::Toggle(App.Settings.ShowSystem), SettingAction::ShowSystem),
+    Row(None, "Folders first", "Keep folders above files when sorting", |App| Control::Toggle(App.Settings.FoldersFirst), SettingAction::Run(Command::ToggleFoldersFirst)),
+    Row(None, "Folder sizes", "Total size of everything inside each folder, cached and kept up to date", |App| Control::Toggle(App.Settings.FolderSizes), SettingAction::FolderSizes),
+    Row(None, "App actions in right-click menu", "On: 7-Zip, Git and other app actions appear directly, most used first. Off: grouped under App actions", |App| Control::Toggle(App.Settings.ShellActionsInline), SettingAction::ShellInline),
+    Row(None, "Default view", "Layout used for new tabs", |App| Control::Choice(App.Settings.DefaultView.Name().to_string()), SettingAction::DefaultView),
+    Row(Some("Layout"), "Sidebar", "Favorites, recent locations and drives", |App| Control::Toggle(App.Settings.ShowSidebar), SettingAction::Run(Command::ToggleSidebar)),
+    Row(None, "Folder tree", "Expandable folder hierarchy in the sidebar", |App| Control::Toggle(App.Settings.ShowFolderTree), SettingAction::Run(Command::ToggleFolderTree)),
+    Row(None, "Inspector", "Preview and details panel", |App| Control::Toggle(App.Settings.ShowInspector), SettingAction::Run(Command::ToggleInspector)),
+    Row(None, "Dual pane", "Two independent panes side by side", |App| Control::Toggle(App.Settings.DualPane), SettingAction::Run(Command::ToggleDualPane)),
+    Row(Some("Behavior"), "Restore last session", "Reopen tabs and window placement on start", |App| Control::Toggle(App.Settings.RestoreSession), SettingAction::RestoreSession),
+    Row(None, "Default terminal", "Used by Open Terminal Here", |App| Control::Choice(TerminalLabel(App)), SettingAction::Terminal),
+    Row(None, "Thumbnail cache", "Memory budget for decoded thumbnails", |App| Control::Choice(format!("{} MB", App.Settings.ThumbnailCacheMegabytes)), SettingAction::ThumbnailCache),
+    Row(None, "Performance overlay", "Frame time, memory and CPU in the status bar", |App| Control::Toggle(App.Settings.ShowPerformance), SettingAction::Run(Command::TogglePerformance)),
+    Row(Some("Windows integration"), "Default file manager", "Open folders, drives and Win+E in Flux instead of File Explorer", |App| Control::Toggle(matches!(&App.Overlay, Some(Overlay::Settings(View)) if View.DefaultManager)), SettingAction::DefaultManager),
+    Row(None, "Open folders in existing window", "Reuse a Flux window running with the same permissions", |App| Control::Toggle(App.Settings.ReuseWindow), SettingAction::ReuseWindow),
+    Row(Some("Updates"), "Check for updates automatically", "Ask when a new Flux release is published on GitHub", |App| Control::Toggle(App.Settings.AutoUpdate), SettingAction::AutoUpdate),
+    Row(None, "Check for updates", concat!("Installed version ", env!("CARGO_PKG_VERSION")), |_| Control::Button("Check now"), SettingAction::CheckUpdates),
+    Row(Some("Diagnostics"), "Crash reporter process", "Out-of-process crash reports (applies after restart)", |App| Control::Toggle(App.Settings.CrashMonitor), SettingAction::CrashMonitor),
+    Row(None, "Full memory dumps", "Larger dumps that may contain file names and contents", |App| Control::Toggle(App.Settings.FullMemoryDump), SettingAction::FullDump),
+    Row(None, "Crash reports", "Open the crash report folder", |_| Control::Button("Open"), SettingAction::Crashes),
+    Row(Some("Files and shortcuts"), "Keyboard shortcuts", "Edit Keybindings.ini; reload with Ctrl+Shift+R", |_| Control::Button("Edit"), SettingAction::Keybindings),
+    Row(None, "Themes folder", "Create custom themes as .ini files", |_| Control::Button("Open"), SettingAction::Themes),
+    Row(None, "Settings file", "All options in Settings.ini", |_| Control::Button("Edit"), SettingAction::SettingsFile),
+];
+
+fn ActionTip(Action: SettingAction) -> &'static str {
+    match Action {
+        SettingAction::Run(Item) => crate::Interface::Overlays::Tips::ForCommand(Item),
+        SettingAction::Theme => "Click to switch theme. Dark and Light are built in, System follows the Windows setting, and any .ini file in the Themes folder is added to the list.",
+        SettingAction::Density => "Click to switch between Compact, Normal and Comfortable. Changes row height and spacing everywhere.",
+        SettingAction::DefaultView => "Click to choose the layout new tabs start with: Details, List, Grid or Thumbnails.",
+        SettingAction::ShowSystem => "Also show protected operating system files, such as desktop.ini. Only matters while hidden items are shown.",
+        SettingAction::RestoreSession => "When Flux starts, reopen the tabs, panes and window position from last time.",
+        SettingAction::CrashMonitor => "Runs a small helper process that writes a crash report if Flux ever crashes. Takes effect after a restart.",
+        SettingAction::FullDump => "Make crash reports include all of Flux's memory. More useful for fixing bugs, but larger and may contain file names and file contents.",
+        SettingAction::ThumbnailCache => "Click to change how much memory Flux keeps for decoded thumbnails and previews. More memory means less reloading while scrolling.",
+        SettingAction::Terminal => "Click to choose which terminal Open in terminal starts. Automatic uses the first terminal found on this PC.",
+        SettingAction::Keybindings => "Open Keybindings.ini to change any keyboard shortcut. Apply the changes with Ctrl+Shift+R.",
+        SettingAction::SettingsFile => "Open Settings.ini, which holds every option on this page as plain text.",
+        SettingAction::Themes => "Open the folder for custom themes. Copy a theme file there, edit its colors, and pick it under Theme.",
+        SettingAction::Crashes => "Open the folder with crash reports. Each crash leaves a readable .txt report and a .dmp file.",
+        SettingAction::DefaultManager => {
+            "Use Flux for folder, drive and ZIP opens in Windows. Turning this off restores the saved associations. Apps that explicitly launch File Explorer can still open it."
+        }
+        SettingAction::ReuseWindow => "Open folders from other apps in a tab of an existing Flux window with the same permissions. A normal request never opens a tab in an administrator window. Both windows use the same saved tabs for your Windows account.",
+        SettingAction::FolderSizes => "Show the total size of everything inside each folder in the Size column. Sizes are worked out in the background, saved, and kept up to date as files change.",
+        SettingAction::ShellInline => "On: actions from apps like 7-Zip, Git and Visual Studio appear directly in the right-click menu, most used first. Off: they are grouped in one submenu.",
+        SettingAction::AutoUpdate => "About twice a day, Flux checks GitHub for a newer release and asks before installing it. Updates are verified with their published SHA-256 checksum.",
+        SettingAction::CheckUpdates => "Check GitHub for a newer Flux release right now.",
+    }
+}
+
+pub fn RowTip(Index: u16) -> Option<&'static str> {
+    if Index == u16::MAX { Some("Close Settings. Changes are already saved.") } else { Rows.get(Index as usize).map(|Row| ActionTip(Row.Action)) }
 }
 
 impl App {
     pub fn OpenSettingsPanel(&mut self) {
-        self.Overlay = Some(Overlay::Settings(SettingsView::default()));
+        self.HideTip();
+        self.Overlay = Some(Overlay::Settings(SettingsView { Scroll: 0.0, DefaultManager: IsDefaultManager() }));
         self.Focus = Focus::Overlay;
         self.Invalidate();
     }
@@ -157,6 +187,9 @@ impl App {
                     Ok(_) => Integration::Unregister(),
                     Err(Error) => Err(Error.to_string()),
                 };
+                if let Some(Overlay::Settings(View)) = &mut self.Overlay {
+                    View.DefaultManager = IsDefaultManager();
+                }
                 match Result {
                     Ok(()) if Enable => self.Inform("Flux is now the default file manager"),
                     Ok(()) => self.Inform("File Explorer restored as the default file manager"),
@@ -216,9 +249,8 @@ pub fn SettingsClick(App: &mut App, Index: u16) {
         App.CloseOverlay();
         return;
     }
-    let Actions: Vec<SettingAction> = Rows(App).into_iter().map(|Item| Item.Action).collect();
-    if let Some(Action) = Actions.get(Index as usize).copied() {
-        App.ApplySetting(Action);
+    if let Some(Row) = Rows.get(Index as usize) {
+        App.ApplySetting(Row.Action);
     }
 }
 
@@ -257,8 +289,7 @@ pub fn DrawSettings(App: &mut App, Window: Rect) {
     App.Draw.Glyph(0xE8BB, Style::IconSmall, Close, Colors.TextMuted);
     App.Hits.Push(Close, CloseTarget);
     let List = Rect::New(Panel.Left + 10.0, Panel.Top + 64.0, Panel.Width() - 20.0, Panel.Height() - 74.0);
-    let Items = Rows(App);
-    let ContentHeight: f32 = Items.iter().map(|Item| if Item.Section.is_some() { 74.0 } else { 46.0 }).sum();
+    let ContentHeight: f32 = Rows.iter().map(|Item| if Item.Section.is_some() { 74.0 } else { 46.0 }).sum();
     let Scroll = match &mut App.Overlay {
         Some(Overlay::Settings(View)) => {
             View.Scroll = View.Scroll.min((ContentHeight - List.Height()).max(0.0));
@@ -268,7 +299,7 @@ pub fn DrawSettings(App: &mut App, Window: Rect) {
     };
     App.Draw.PushClip(List);
     let mut Y = List.Top - Scroll;
-    for (Index, Item) in Items.iter().enumerate() {
+    for (Index, Item) in Rows.iter().enumerate() {
         if let Some(Section) = Item.Section {
             App.Draw.Label(&Section.to_uppercase(), Style::Small, Rect::New(List.Left + 12.0, Y + 10.0, List.Width(), 18.0), Colors.Accent, Align::Left);
             Y += 28.0;
@@ -283,9 +314,9 @@ pub fn DrawSettings(App: &mut App, Window: Rect) {
             App.Draw.FillRounded(Line, Look.Sizes.Radius, Colors.Hover);
         }
         App.Draw.Label(Item.Label, Style::Body, Rect::New(Line.Left + 12.0, Line.Top + 4.0, Line.Width() - 200.0, 20.0), Colors.Text, Align::Left);
-        App.Draw.Label(&Item.Detail, Style::Small, Rect::New(Line.Left + 12.0, Line.Top + 23.0, Line.Width() - 200.0, 16.0), Colors.TextFaint, Align::Left);
+        App.Draw.Label(Item.Detail, Style::Small, Rect::New(Line.Left + 12.0, Line.Top + 23.0, Line.Width() - 200.0, 16.0), Colors.TextFaint, Align::Left);
         let Control = Rect { Left: Line.Right - 190.0, Right: Line.Right - 12.0, ..Line };
-        match &Item.Value {
+        match &(Item.Value)(App) {
             Control::Toggle(Value) => Switch(App, &Look, Control, *Value),
             Control::Choice(Value) => {
                 let Width = App.Draw.MeasureString(Value, Style::Body) + 38.0;
@@ -303,7 +334,7 @@ pub fn DrawSettings(App: &mut App, Window: Rect) {
                 App.Draw.Label(Label, Style::Body, Chip, Colors.Text, Align::Center);
             }
         }
-        App.Hits.Push(Line, Target);
+        App.Hits.Push(Rect { Top: Line.Top.max(List.Top), Bottom: Line.Bottom.min(List.Bottom), ..Line }, Target);
     }
     App.Draw.PopClip();
 }

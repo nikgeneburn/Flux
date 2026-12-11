@@ -18,6 +18,8 @@ Everything on this page is something a user, a script or a module may depend on.
 
 These paths never move. A new location requires reading from the old one.
 
+Normal and administrator windows under the same Windows account use the same `Session.ini` for tab locations. Portable copies store it under `Data\<account key>\`. If that session does not exist yet, Flux reads the older `Data\Session.ini` only if the current account owns it. Administrator settings and diagnostics use separate `Administrator` subdirectories. A different account, including SYSTEM, does not inherit another account's session or module approvals. Flux does not load optional modules into its administrator window.
+
 ## Settings.ini, Session.ini, Keybindings.ini, ModuleTrust.ini, themes
 
 - INI format, UTF-8, `Key=Value`, section and key names case-insensitive.
@@ -28,6 +30,9 @@ These paths never move. A new location requires reading from the old one.
 - Theme files keep every color and size key that has ever been read. Missing keys inherit from the built-in theme.
 - Settings keys added since the first release: `ReuseWindow`, `FolderSizes`, `ShellActionsInline`, `AutoUpdate` (all booleans, default `true`); `SkippedVersion` (release version the user answered "Not now" for, default empty); `LastUpdateCheck` (unix seconds of the last update check, default `0`).
 - `MenuUsage.ini` section `[Usage]` maps a lower-case app action label to `count,last-used-unix-seconds`. It only ranks menu entries; deleting it resets the ranking and nothing else.
+- Restoring a session collapses duplicate folder tabs within each pane. If a duplicate was the active tab, that folder stays active. A folder open once in each pane is not a duplicate.
+- `File.SecureDelete` is a separate, unbound command. Neither `File.Delete` nor `File.DeletePermanently` performs an overwrite.
+- `App.RestartAsAdministrator` has no default shortcut. It is available from the command palette as well as the access-denied prompt.
 
 ## Folder size cache
 
@@ -64,11 +69,11 @@ Every value that existed before is saved under `HKCU\Software\Flux\ShellBackup` 
 
 The running-instance handoff uses `WM_COPYDATA` with `dwData = 0x464C5558` and a UTF-16 payload (folder path, `/select,<path>`, a `::{CLSID}` location, or empty for the home folder). The payload format is append-only.
 
-While Flux is the default file manager, its window registers in the system shell window list (`IShellWindows`, class `SWC_BROWSER`) and reports the active tab's folder, so `SHOpenFolderAndSelectItems` ("Show in folder" in browsers and other apps) finds it and selects the requested items through `IShellView::SelectItem`. The registration is revoked when the window closes.
+When the running executable is registered as the default file manager, its normal window registers in `IShellWindows` (`SWC_BROWSER`) and reports its active folder. This lets `SHOpenFolderAndSelectItems` ("Show in folder") select the requested items in Flux. The registration ends when the window closes. Administrator windows do not register as shell windows or accept navigation messages from normal apps.
 
 ## Updates
 
-- Only installed release builds check for updates; debug builds and executables under a `target` folder never do.
+- Automatic checks run only in normal release builds. Debug builds and executables under a `target` folder never check.
 - The check reads `https://api.github.com/repos/nikgeneburn/Flux/releases/latest`. A release must keep a `Flux-<version>-windows-x64.zip` asset whose top-level `Flux\` folder holds `Flux.exe` and `Modules\`; the asset's published `sha256:` digest is verified before anything is replaced.
 - Updating renames each replaced file to `<name>.old`, copies the new file in, and restores every renamed file if any step fails. Leftover `.old` files are deleted on the next start. Files the package does not contain are left untouched.
 

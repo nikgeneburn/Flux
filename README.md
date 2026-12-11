@@ -12,6 +12,8 @@ Flux is built to replace File Explorer as your everyday file manager. Folders op
 
 **Browsing**
 - Tabs (drag to reorder, reopen closed, duplicate) and an optional dual-pane layout
+- Session restore keeps one tab per folder in each pane and preserves the active folder, even when its saved tab was a duplicate.
+- If Windows denies access to a folder, Flux offers to reopen it as administrator. Cancel to keep the current window. The normal and administrator sessions share saved tabs for the same Windows account, not administrator privileges. An ordinary app cannot use an elevated Flux window to run a command.
 - Breadcrumb address bar with folder drop-downs, path autocomplete and history; drop files on any segment to move them there
 - Details, List, Grid and Thumbnails views with sortable, resizable and configurable columns
 - True folder sizes: the Size column shows everything inside each folder, computed in the background, cached on disk, verified with per-folder content hashes and kept current by a live change watcher
@@ -26,12 +28,14 @@ Flux is built to replace File Explorer as your everyday file manager. Folders op
 **File operations**
 - Copy, move, rename, new folder and new file, all undoable (Ctrl+Z / Ctrl+Y)
 - Delete to the Recycle Bin by default; conflicts are never resolved by silent overwrite
+- **Secure delete** overwrites supported local files and their data streams with zeros, ones and then random data. It reads back the random pass before deleting each item. Folders are processed recursively without following links. Canceling can leave a partly overwritten file; backups, snapshots and remapped SSD blocks can still retain copies. **Delete permanently** skips the Recycle Bin without overwriting.
 - Cut, copy and paste with Explorer and other apps, and drag and drop in both directions
 - Drop onto folders, breadcrumb segments, tabs and sidebar items to move or copy there; drop onto archives, programs and shortcuts to hand the files to them, as in Explorer
 - Copy to or move to the other pane (F7 / F8)
 
 **Right-click anywhere**
 - Custom context menus for files, folder backgrounds, tabs, columns, breadcrumbs and sidebar items
+- Hover over a menu action, toolbar button or Settings row for help before you click. The delete actions explain the difference between recycling, unlinking and overwriting.
 - Copy the current folder path, or open it in Windows Terminal, PowerShell 7, Windows PowerShell or Command Prompt (whichever are installed)
 - App actions from installed shell extensions (7-Zip, Git, Visual Studio, ShareX, Send to and others) are pulled into Flux's own menus with their icons and submenus, most-used first; show them directly or grouped under one entry in Settings
 - Windows' full shell menu is one click away under "Show more options"

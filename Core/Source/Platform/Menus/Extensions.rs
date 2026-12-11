@@ -1,4 +1,4 @@
-use super::{BackgroundMenu, ItemsMenu, MenuHandle, ShellFirst, ShellLast, VerbOf};
+use super::{BackgroundMenu, CommandText, ItemsMenu, MenuHandle, ShellFirst, ShellLast, VerbOf};
 use crate::Application::Event;
 use crate::Platform::Imaging::{MenuBitmapPixels, Pixels};
 use crate::Platform::Shell::OwnedPidl;
@@ -10,7 +10,7 @@ use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{
     CMF_CANRENAME, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMIC_MASK_CONTROL_DOWN, CMIC_MASK_PTINVOKE, CMIC_MASK_SHIFT_DOWN, CMINVOKECOMMANDINFO,
-    CMINVOKECOMMANDINFOEX, IContextMenu, IContextMenu2, IContextMenu3,
+    CMINVOKECOMMANDINFOEX, GCS_HELPTEXTW, IContextMenu, IContextMenu2, IContextMenu3,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DispatchMessageW, GetMenuItemCount, GetMenuItemInfoW, GetMessageW, HMENU, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
@@ -22,6 +22,7 @@ use windows::core::{Interface, PCSTR, PCWSTR, PWSTR};
 pub struct ShellEntry {
     pub Label: String,
     pub Verb: String,
+    pub Help: String,
     pub Command: Option<u32>,
     pub Enabled: bool,
     pub Checked: bool,
@@ -195,6 +196,7 @@ fn Walk(Context: &IContextMenu, Second: Option<&IContextMenu2>, Third: Option<&I
         let Command = (!HasChildren && (ShellFirst..=ShellLast).contains(&Info.wID)).then(|| Info.wID - ShellFirst);
         Entries.push(ShellEntry {
             Verb: Command.map(|Offset| VerbOf(Context, Offset)).unwrap_or_default(),
+            Help: Command.map(|Offset| CommandText(Context, Offset, GCS_HELPTEXTW)).unwrap_or_default(),
             Label,
             Command,
             Enabled: Info.fState.0 & MFS_DISABLED.0 == 0,
@@ -210,7 +212,7 @@ fn Walk(Context: &IContextMenu, Second: Option<&IContextMenu2>, Third: Option<&I
 }
 
 fn Separator() -> ShellEntry {
-    ShellEntry { Label: String::new(), Verb: String::new(), Command: None, Enabled: false, Checked: false, Image: None, Children: Vec::new() }
+    ShellEntry { Label: String::new(), Verb: String::new(), Help: String::new(), Command: None, Enabled: false, Checked: false, Image: None, Children: Vec::new() }
 }
 
 fn ItemText(Menu: HMENU, Position: u32, Length: u32) -> String {

@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "Interface/Overlays/Tips/WindowTest.rs"]
+pub(crate) mod TooltipWindowTest;
+
 use crate::Control::Commands::Keymap;
 use crate::Control::Panes::{Pane, Tab, Visibility};
 use crate::Control::Session::Session;
@@ -52,6 +56,7 @@ pub enum Event {
     FolderSizes(Vec<(PathBuf, crate::FileSystem::Sizes::FolderSize)>),
     Reveal(PathBuf, bool),
     Update(crate::Services::Update::UpdateEvent),
+    Elevation(Result<Option<Platform::Integration::RestartPermit>, String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -164,6 +169,7 @@ pub struct App {
     pub PendingUpdate: Option<crate::Services::Update::Release>,
     pub Relaunch: Option<PathBuf>,
     pub ShellFresh: bool,
+    pub Tip: crate::Interface::Overlays::Tips::TipState,
     pub Motion: Motion,
     pub Logo: Option<(u64, u32, windows::Win32::Graphics::Direct2D::ID2D1Bitmap)>,
 }
@@ -298,10 +304,8 @@ fn RunDeferred(Window: HWND) {
     }
 }
 
-pub fn Run(Arguments: &[String]) -> i32 {
-    let Paths = AppPaths::Discover();
-    let Settings = Settings::Load(&Paths.SettingsFile());
-    let Session = Session::Load(&Paths.SessionFile());
+pub fn Run(Arguments: &[String], Paths: AppPaths, Settings: Settings, Launch: Option<Platform::Integration::Launching>) -> i32 {
+    let Session = Session::Load(Paths.RestoreSessionFile());
     let Window = match Platform::CreateMainWindow(if Settings.RestoreSession { Session.Window.as_ref() } else { None }) {
         Ok(Window) => Window,
         Err(Error) => {
@@ -310,27 +314,46 @@ pub fn Run(Arguments: &[String]) -> i32 {
         }
     };
     let Maximized = Settings.RestoreSession && Session.Window.as_ref().is_some_and(|Place| Place.Maximized);
-    let App = match App::New(Window, Paths, Settings, Session, Arguments) {
+    let mut App = match App::New(Window, Paths, Settings, Session, Arguments) {
         Ok(App) => App,
         Err(Message) => {
             Platform::ShowError(Some(Window), "Flux", &Message);
             return 1;
         }
     };
+    let Handoff = Launch.as_ref().and_then(|Launch| Launch.Incoming.as_ref());
+    if Handoff.is_some() && Platform::Integration::StartupTarget(Arguments).is_some_and(|Text| !Platform::Integration::LocalFolder(std::path::Path::new(&Text))) {
+        Platform::ShowError(None, "Flux", "That folder cannot be opened safely in an administrator window. The original window is still open.");
+        return 1;
+    }
+    if let Some(Request) = Handoff {
+        let Some(Restored) = Request.Confirm(Window, || Session::LoadSaved(App.Paths.SessionFile())) else { return 1 };
+        App.Session = Restored;
+        App.ActivePane = App.Session.ActivePane;
+        if let Some(DualPane) = App.Session.DualPane {
+            App.Settings.DualPane = DualPane;
+        }
+    }
+    let TookOver = Handoff.is_some();
     Instance.with(|Slot| *Slot.borrow_mut() = Some(Box::new(App)));
     Platform::Clipboard::DragDrop::Register(Window);
-    WithApp(|App| App.Start());
+    WithApp(|App| App.Start(TookOver));
     if let Some(Text) = Platform::Integration::StartupTarget(Arguments) {
-        WithApp(|App| App.OpenExternal(&Text));
+        if !Platform::Integration::Elevated() || Platform::Integration::SafeStartupTarget(&Text) {
+            WithApp(|App| App.OpenExternal(&Text));
+        } else {
+            WithApp(|App| App.Inform("Administrator windows only restore local folders. Open this location in a normal window."));
+        }
     }
     Platform::Show(Window, Maximized);
+    drop(Launch);
     let Benchmarking = WithApp(|App| App.Bench.is_some()).unwrap_or(false);
     if !Benchmarking && Platform::Integration::FluxIsDefault() {
         if let Some(Sink) = WithApp(|App| App.Sink.clone()) {
             Platform::Browser::Register(Window, Sink);
         }
     }
-    if !Benchmarking {
+    if !Benchmarking && !Platform::Integration::Elevated() {
         WithApp(|App| App.StartUpdates());
     }
     let Code = Platform::RunMessageLoop();
@@ -411,6 +434,7 @@ impl App {
             PendingUpdate: None,
             Relaunch: None,
             ShellFresh: false,
+            Tip: Default::default(),
             Motion: Motion::New(Settings.Animations),
             Logo: None,
             Theme: Look,
@@ -428,22 +452,38 @@ impl App {
         SortSpec { Key: SortKey::Name, Descending: false, FoldersFirst: self.Settings.FoldersFirst }
     }
 
-    fn Start(&mut self) {
+    fn Start(&mut self, TookOver: bool) {
         let Requested = self.Bench.as_ref().map(|Bench| Bench.Directory.clone());
-        let Restore = self.Settings.RestoreSession && Requested.is_none();
+        let Restore = (TookOver || self.Settings.RestoreSession) && Requested.is_none();
         for Pane in 0..2 {
             let Saved = if Restore { self.Session.Tabs[Pane].clone() } else { Vec::new() };
-            let Locations = if Saved.is_empty() {
+            let SavedActive = self.Session.ActiveTabs[Pane].min(Saved.len().saturating_sub(1));
+            let Same = |Left: &Location, Right: &Location| match (Left, Right) {
+                (Location::Directory(A), Location::Directory(B)) => crate::FileSystem::SamePath(A, B),
+                _ => Left == Right,
+            };
+            let mut Unique: Vec<Location> = Vec::with_capacity(Saved.len());
+            let mut Active = 0;
+            for (Index, Item) in Saved.into_iter().enumerate() {
+                let Position = Unique.iter().position(|Known| Same(Known, &Item)).unwrap_or_else(|| {
+                    Unique.push(Item);
+                    Unique.len() - 1
+                });
+                if Index == SavedActive {
+                    Active = Position;
+                }
+            }
+            let Locations = if Unique.is_empty() {
                 vec![match &Requested {
                     Some(Directory) => Location::Directory(Directory.clone()),
                     None => self.HomeLocation(),
                 }]
             } else {
-                Saved
+                Unique
             };
             let Sort = self.DefaultSort();
             self.Panes[Pane].Tabs = Locations.into_iter().map(|Item| Tab::New(Item, self.Settings.DefaultView, Sort, self.Settings.ThumbnailSize)).collect();
-            self.Panes[Pane].Active = if Restore { self.Session.ActiveTabs[Pane].min(self.Panes[Pane].Tabs.len() - 1) } else { 0 };
+            self.Panes[Pane].Active = if Restore { Active.min(self.Panes[Pane].Tabs.len() - 1) } else { 0 };
             let Active = self.Panes[Pane].Active;
             self.LoadTab(Pane, Active);
         }
@@ -498,6 +538,9 @@ impl App {
         let Scale = self.Scale();
         let PointX = ((LParameter.0 & 0xFFFF) as i16) as f32 / Scale;
         let PointY = (((LParameter.0 >> 16) & 0xFFFF) as i16) as f32 / Scale;
+        if matches!(Message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_KEYDOWN | WM_SYSKEYDOWN | WM_KILLFOCUS) {
+            self.HideTip();
+        }
         match Message {
             WM_PAINT => {
                 self.Paint();
@@ -543,10 +586,14 @@ impl App {
                     self.Pointer.Tracking = true;
                 }
                 self.OnMouseMove(PointX, PointY);
+                if matches!(self.Pointer.Drag, DragState::Idle) {
+                    self.TrackTip(self.Pointer.Hover);
+                }
                 Some(LRESULT(0))
             }
             WM_MOUSELEAVE => {
                 self.Pointer.Tracking = false;
+                self.TrackTip(Hit::Nothing);
                 if self.Pointer.Hover != Hit::Nothing {
                     self.Pointer.Hover = Hit::Nothing;
                     self.Invalidate();
@@ -619,6 +666,14 @@ impl App {
             }
             WM_ACTIVATE => {
                 self.Active = (WParameter.0 & 0xFFFF) != 0;
+                if !self.Active && self.Bench.is_none() && self.Operations.is_empty()
+                    && (self.Session.ActivePane != self.ActivePane || (0..2).any(|Pane| {
+                        self.Session.ActiveTabs[Pane] != self.Panes[Pane].Active
+                            || self.Panes[Pane].Tabs.iter().map(|Tab| &Tab.Location).ne(&self.Session.Tabs[Pane])
+                    }))
+                {
+                    let _ = self.StoreSession();
+                }
                 self.Invalidate();
                 None
             }
@@ -635,6 +690,9 @@ impl App {
                 None
             }
             windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA => {
+                if Platform::Integration::Elevated() {
+                    return Some(LRESULT(0));
+                }
                 let Text = Platform::Integration::DecodeForward(LParameter)?;
                 self.OpenExternal(&Text);
                 Platform::Activate(self.Window);
@@ -642,24 +700,7 @@ impl App {
                 Some(LRESULT(1))
             }
             WM_CLOSE => {
-                self.SaveState();
-                if let Some(Service) = &self.FolderSizes {
-                    Service.Shutdown();
-                }
-                for Pane in &mut self.Panes {
-                    for Tab in &mut Pane.Tabs {
-                        if let Some(Cancel) = &Tab.Cancel {
-                            Cancel.Cancel();
-                        }
-                    }
-                }
-                for Running in &self.Operations {
-                    Running.Cancel();
-                }
-                Platform::Clipboard::DragDrop::Revoke(self.Window);
-                unsafe {
-                    let _ = DestroyWindow(self.Window);
-                }
+                self.Shutdown();
                 Some(LRESULT(0))
             }
             _ => None,
@@ -686,6 +727,7 @@ impl App {
                 self.Invalidate();
             }
             Platform::TimerUpdate => self.UpdateTick(),
+            Platform::TimerTooltip => self.ShowTip(),
             Platform::TimerPerformance => {
                 self.Performance.Sample(self.Media.CacheBytes());
                 if self.BenchTick() {
@@ -792,6 +834,7 @@ impl App {
             self.ViewAreas[1] = Rect::default();
         }
         crate::Interface::Overlays::DrawOverlay(self);
+        crate::Interface::Overlays::Tips::Draw(self);
     }
 
     fn DrawPane(&mut self, Pane: usize, Area: Rect) {
@@ -849,6 +892,16 @@ impl App {
             Event::ShellMenu(Update) => self.AcceptShellMenu(Update),
             Event::FolderSizes(Results) => self.AcceptFolderSizes(Results),
             Event::Update(Outcome) => self.OnUpdate(Outcome),
+            Event::Elevation(Ok(Some(Permit))) => {
+                if !self.Operations.is_empty() || self.Updating || !self.Modules.Running().is_empty() {
+                    self.Inform("Restart canceled because work is still running. Your window is still open.");
+                } else if let Err(Message) = self.StoreState().map_err(|Error| Error.to_string()).and_then(|()| Permit.Accept()) {
+                    self.Fail("Could not transfer the session", &Message);
+                } else {
+                    self.CloseWindow();
+                }
+            }
+            Event::Elevation(Result) => self.OnElevation(Result.map(|_| false)),
             Event::Reveal(Item, Keep) => {
                 self.RevealItem(&Item, Keep);
                 Platform::Activate(self.Window);
@@ -870,17 +923,51 @@ impl App {
         }
     }
 
-    pub fn SaveState(&mut self) {
-        if self.Bench.is_some() {
-            return;
+    fn Shutdown(&mut self) {
+        self.SaveState();
+        self.CloseWindow();
+    }
+
+    fn CloseWindow(&mut self) {
+        if let Some(Service) = &self.FolderSizes {
+            Service.Shutdown();
         }
+        for Pane in &mut self.Panes {
+            for Tab in &mut Pane.Tabs {
+                if let Some(Cancel) = &Tab.Cancel {
+                    Cancel.Cancel();
+                }
+            }
+        }
+        for Running in &self.Operations {
+            Running.Cancel();
+        }
+        Platform::Clipboard::DragDrop::Revoke(self.Window);
+        unsafe {
+            let _ = DestroyWindow(self.Window);
+        }
+    }
+
+    pub fn SaveState(&mut self) {
+        let _ = self.StoreState();
+    }
+
+    fn StoreState(&mut self) -> std::io::Result<()> {
+        if self.Bench.is_some() {
+            return Ok(());
+        }
+        self.StoreSession()?;
+        self.Settings.Save(&self.Paths.SettingsFile())
+    }
+
+    fn StoreSession(&mut self) -> std::io::Result<()> {
         for Pane in 0..2 {
             self.Session.Tabs[Pane] = self.Panes[Pane].Tabs.iter().map(|Tab| Tab.Location.clone()).collect();
             self.Session.ActiveTabs[Pane] = self.Panes[Pane].Active;
         }
         self.Session.ActivePane = self.ActivePane;
+        self.Session.DualPane = Some(self.Settings.DualPane);
         self.Session.Window = Platform::CurrentPlacement(self.Window);
-        let _ = self.Session.Save(&self.Paths.SessionFile());
-        let _ = self.Settings.Save(&self.Paths.SettingsFile());
+        self.Session.Save(self.Paths.SessionFile())
     }
 }

@@ -103,13 +103,16 @@ pub fn WriteAtomically(Item: &Path, Data: &[u8]) -> io::Result<()> {
     if let Some(Parent) = Item.parent() {
         fs::create_dir_all(Parent)?;
     }
-    let Temporary = Item.with_extension("tmp");
-    {
-        let mut File = fs::File::create(&Temporary)?;
-        File.write_all(Data)?;
-        File.sync_all()?;
+    let Unique = unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(io::Error::other)?.to_u128();
+    let Temporary = Item.with_extension(format!("{Unique:032x}.tmp"));
+    let mut File = fs::OpenOptions::new().write(true).create_new(true).open(&Temporary)?;
+    let Written = File.write_all(Data).and_then(|()| File.sync_all());
+    drop(File);
+    let Result = Written.and_then(|()| fs::rename(&Temporary, Item));
+    if Result.is_err() {
+        let _ = fs::remove_file(&Temporary);
     }
-    fs::rename(&Temporary, Item)
+    Result
 }
 
 #[derive(Clone)]
@@ -117,27 +120,54 @@ pub struct AppPaths {
     pub Config: PathBuf,
     pub Data: PathBuf,
     pub Executable: PathBuf,
+    SharedSession: PathBuf,
+    PreviousSession: Option<PathBuf>,
 }
 
 impl AppPaths {
-    pub fn Discover() -> AppPaths {
-        let ExecutablePath = std::env::current_exe().unwrap_or_default();
-        let Executable = ExecutablePath.parent().map(Path::to_path_buf).unwrap_or_default();
-        if Executable.join("Flux.portable").exists() {
+    #[cfg(test)]
+    pub(crate) fn Isolated(Root: &Path) -> AppPaths {
+        AppPaths { Config: Root.join("Config"), Data: Root.join("Data"), Executable: Root.join("Bin"), SharedSession: Root.join("Session.ini"), PreviousSession: None }
+    }
+
+    pub fn Discover() -> Result<AppPaths, String> {
+        let ExecutablePath = std::env::current_exe().map_err(|Error| Error.to_string())?;
+        let Executable = ExecutablePath.parent().ok_or("Windows did not provide the Flux executable directory.")?.to_path_buf();
+        let Elevated = crate::Platform::Integration::Elevated();
+        let (mut Config, mut Data, SessionRoot, PreviousSession) = if Executable.join("Flux.portable").is_file() {
             let Base = Executable.join("Data");
-            return AppPaths { Config: Base.clone(), Data: Base, Executable };
+            let Account = Base.join(crate::Platform::Integration::AccountKey()?);
+            let Legacy = !Elevated && crate::Platform::Integration::OwnedByAccount(if Base.exists() { &Base } else { &Executable })
+                && ["Settings.ini", "Keybindings.ini", "ModuleTrust.ini"].iter().map(|Name| Base.join(Name)).all(|Item| !Item.exists() || crate::Platform::Integration::OwnedByAccount(&Item));
+            let Private = if Legacy { Base.clone() } else { Account.clone() };
+            (Private.clone(), Private, Account, Some(Base.join("Session.ini")))
+        } else {
+            let (Roaming, Local) = crate::Platform::Integration::AccountFolders()?;
+            let Config = Roaming.join("Flux");
+            (Config.clone(), Local.join("Flux"), Config, None)
+        };
+        if Elevated {
+            Config.push("Administrator");
+            Data.push("Administrator");
         }
-        let Roaming = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| Executable.clone());
-        let Local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| Roaming.clone());
-        AppPaths { Config: Roaming.join("Flux"), Data: Local.join("Flux"), Executable }
+        Ok(AppPaths { Config, Data, Executable, SharedSession: SessionRoot.join("Session.ini"), PreviousSession })
     }
 
     pub fn SettingsFile(&self) -> PathBuf {
         self.Config.join("Settings.ini")
     }
 
-    pub fn SessionFile(&self) -> PathBuf {
-        self.Config.join("Session.ini")
+    pub fn SessionFile(&self) -> &Path {
+        &self.SharedSession
+    }
+
+    pub fn RestoreSessionFile(&self) -> &Path {
+        if !self.SharedSession.exists() {
+            if let Some(Previous) = self.PreviousSession.as_deref().filter(|Item| crate::Platform::Integration::OwnedByAccount(Item)) {
+                return Previous;
+            }
+        }
+        self.SessionFile()
     }
 
     pub fn KeybindingsFile(&self) -> PathBuf {
@@ -153,7 +183,7 @@ impl AppPaths {
     }
 
     pub fn ModuleDirectories(&self) -> Vec<PathBuf> {
-        vec![self.Executable.join("Modules"), self.Data.join("Modules")]
+        if crate::Platform::Integration::Elevated() { Vec::new() } else { vec![self.Executable.join("Modules"), self.Data.join("Modules")] }
     }
 
     pub fn InstalledModulesDirectory(&self) -> PathBuf {
@@ -407,8 +437,10 @@ impl Settings {
         Output.AutoUpdate = Data.Bool(SettingsGroup, "AutoUpdate", Output.AutoUpdate);
         Output.SkippedVersion = Data.Get(SettingsGroup, "SkippedVersion").unwrap_or_default().to_string();
         Output.LastUpdateCheck = Data.Get(SettingsGroup, "LastUpdateCheck").and_then(|Value| Value.trim().parse().ok()).unwrap_or(0);
-        if let Some(Value) = Data.Get(SettingsGroup, "TerminalCommand") {
-            Output.TerminalCommand = Value.to_string();
+        if !crate::Platform::Integration::Elevated() {
+            if let Some(Value) = Data.Get(SettingsGroup, "TerminalCommand") {
+                Output.TerminalCommand = Value.to_string();
+            }
         }
         Output
     }

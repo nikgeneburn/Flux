@@ -78,6 +78,6 @@ pub fn RecordFor(Result: &Summary) -> Option<UndoRecord> {
             }
             Some(UndoRecord { Title: "New item".to_string(), Forward: Result.Request.clone(), Reverse: Request::Recycle(vec![Item.clone()]) })
         }
-        Request::Recycle(_) | Request::DeletePermanently(_) => None,
+        Request::Recycle(_) | Request::DeletePermanently(_) | Request::SecureDelete(_) => None,
     }
 }

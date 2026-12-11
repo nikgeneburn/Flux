@@ -1,14 +1,16 @@
+mod Instances;
+
+pub use Instances::{AccountFolders, AccountKey, Arrange, Elevated, Launching, LocalFolder, Lock, OwnedByAccount, RestartElevated, RestartPermit, SafeStartupTarget, Startup};
+
 use crate::FileSystem::{Location, WideString};
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM, WIN32_ERROR, WPARAM};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, LPARAM, WIN32_ERROR};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetKeyValueW};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{GPFIDL_DEFAULT, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHGetPathFromIDListEx, SHParseDisplayName};
-use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, FindWindowExW, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COPYDATA};
-use windows::core::{Owned, PCWSTR, PWSTR, w};
+use windows::core::{PCWSTR, w};
 
 pub const ForwardSignature: usize = 0x464C5558;
 
@@ -84,7 +86,7 @@ fn DeleteValue(Key: &str, Name: &str) -> Result<(), String> {
 }
 
 pub fn FluxIsDefault() -> bool {
-    ReadString(DirectoryCommand, "").ok().flatten().unwrap_or_default().to_ascii_lowercase().contains("\\flux.exe\"")
+    !Elevated() && std::env::current_exe().is_ok_and(|Executable| IsRegistered(&Executable))
 }
 
 pub fn ApplyTaskbarIdentity() {
@@ -205,49 +207,19 @@ fn NotifyShell() {
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 }
 
-fn ProcessImage(Process: u32) -> Option<PathBuf> {
-    let Handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, Process) }.ok()?;
-    let Handle = unsafe { Owned::new(Handle) };
-    let mut Buffer = vec![0u16; 32768];
-    let mut Length = Buffer.len() as u32;
-    unsafe { QueryFullProcessImageNameW(*Handle, PROCESS_NAME_WIN32, PWSTR(Buffer.as_mut_ptr()), &mut Length) }.ok()?;
-    Some(crate::FileSystem::PathFromWide(&Buffer[..Length as usize]))
-}
-
-fn SameInstanceWindow() -> Option<(HWND, u32)> {
-    let Own = std::env::current_exe().ok()?;
-    let mut After: Option<HWND> = None;
-    loop {
-        let Window = unsafe { FindWindowExW(None, After, w!("FluxMainWindow"), PCWSTR::null()) }.ok()?;
-        let mut Process = 0u32;
-        unsafe { GetWindowThreadProcessId(Window, Some(&mut Process)) };
-        if Process != 0 && ProcessImage(Process).is_some_and(|Image| crate::FileSystem::SamePath(&Image, &Own)) {
-            return Some((Window, Process));
-        }
-        After = Some(Window);
-    }
-}
-
-pub fn ForwardToRunningInstance(Target: &str) -> bool {
-    let Some((Window, Process)) = SameInstanceWindow() else { return false };
-    let _ = unsafe { AllowSetForegroundWindow(Process) };
-    let Payload: Vec<u16> = Target.encode_utf16().collect();
-    let Data = COPYDATASTRUCT { dwData: ForwardSignature, cbData: (Payload.len() * 2) as u32, lpData: Payload.as_ptr() as *mut _ };
-    let mut Answer = 0usize;
-    let Sent = unsafe { SendMessageTimeoutW(Window, WM_COPYDATA, WPARAM(0), LPARAM(&Data as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut Answer)) };
-    Sent.0 != 0 && Answer == 1
-}
-
 pub fn DecodeForward(LParameter: LPARAM) -> Option<String> {
     let Data = unsafe { (LParameter.0 as *const COPYDATASTRUCT).as_ref()? };
     if Data.dwData != ForwardSignature {
         return None;
     }
-    if Data.cbData == 0 || Data.lpData.is_null() {
+    if Data.cbData == 0 {
         return Some(String::new());
     }
-    let Units = unsafe { std::slice::from_raw_parts(Data.lpData as *const u16, Data.cbData as usize / 2) };
-    Some(String::from_utf16_lossy(Units))
+    if Data.cbData > 65536 || Data.cbData % 2 != 0 || Data.lpData.is_null() {
+        return None;
+    }
+    let Units = unsafe { std::slice::from_raw_parts(Data.lpData.cast::<u16>(), Data.cbData as usize / 2) };
+    if Units.contains(&0) { None } else { String::from_utf16(Units).ok() }
 }
 
 pub fn StartupTarget(Arguments: &[String]) -> Option<String> {

@@ -523,6 +523,8 @@ impl Renderer {
         let Native = Area.Native();
         if let Some((Target, Brush)) = self.Paint(Value) {
             unsafe { Target.DrawText(Text, Format, &Native, Brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) };
+            #[cfg(test)]
+            crate::Application::TooltipWindowTest::Painted.set(Some(String::from_utf16_lossy(Text)));
         }
         Height
     }

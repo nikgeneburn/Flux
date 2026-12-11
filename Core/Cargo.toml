@@ -17,6 +17,8 @@ windows-numerics = "0.3"
 [dependencies.windows]
 workspace = true
 features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",
@@ -29,6 +31,7 @@ features = [
     "Win32_NetworkManagement_NetManagement",
     "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",

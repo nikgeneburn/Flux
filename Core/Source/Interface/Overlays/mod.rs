@@ -1,5 +1,6 @@
 pub mod Inspector;
 pub mod Menu;
+pub mod Tips;
 
 use super::Widgets::{EditOutcome, LineEdit};
 use super::{Align, Hit, Rect, Style};
@@ -44,6 +45,8 @@ pub struct Palette {
 
 pub enum PromptPurpose {
     DeletePermanently(Vec<PathBuf>),
+    SecureDelete(Vec<PathBuf>),
+    Elevate(PathBuf),
     Collision(u64),
     ModuleArgument(u32),
     ApproveModule(usize),

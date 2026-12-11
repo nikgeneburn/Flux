@@ -1,4 +1,5 @@
 mod Recycle;
+mod Shred;
 
 use crate::FileSystem::{
     ApiPath, AttributeDirectory, AttributeHidden, AttributeReadOnly, AttributeReparsePoint, AttributeSystem, ErrorText, IsSameOrInside, LeafName, PathFromWide, SamePath,
@@ -39,6 +40,7 @@ pub enum Request {
     MovePairs(Vec<(PathBuf, PathBuf)>),
     Recycle(Vec<PathBuf>),
     DeletePermanently(Vec<PathBuf>),
+    SecureDelete(Vec<PathBuf>),
     CreateFolder(PathBuf),
     CreateFile(PathBuf),
 }
@@ -58,6 +60,7 @@ impl Request {
             }
             Request::Recycle(Items) => format!("Deleting {}", Describe(Items)),
             Request::DeletePermanently(Items) => format!("Permanently deleting {}", Describe(Items)),
+            Request::SecureDelete(Items) => format!("Securely deleting {}", Describe(Items)),
             Request::CreateFolder(Item) => format!("Creating folder {}", LeafName(Item)),
             Request::CreateFile(Item) => format!("Creating file {}", LeafName(Item)),
         }
@@ -544,6 +547,7 @@ impl Engine {
             }
             Request::Recycle(Items) => Recycle::Run(self, Items, Owner),
             Request::DeletePermanently(Items) => self.DeleteAll(Items),
+            Request::SecureDelete(Items) => Shred::Run(self, Items),
             Request::CreateFolder(Item) => self.Create(Item, true),
             Request::CreateFile(Item) => self.Create(Item, false),
         }

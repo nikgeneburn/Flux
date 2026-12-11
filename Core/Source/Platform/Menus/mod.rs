@@ -93,14 +93,20 @@ fn BackgroundMenu(Window: HWND, Directory: &Path) -> Option<(IContextMenu, Vec<O
     Some((Menu, vec![Pidl]))
 }
 
-fn VerbOf(Menu: &IContextMenu, Offset: u32) -> String {
-    let mut Buffer = [0u16; 128];
-    let Result = unsafe { Menu.GetCommandString(Offset as usize, GCS_VERBW, None, PSTR(Buffer.as_mut_ptr() as *mut u8), Buffer.len() as u32) };
+fn CommandText(Menu: &IContextMenu, Offset: u32, Kind: u32) -> String {
+    let mut Buffer = [0u16; 512];
+    let Result = unsafe { Menu.GetCommandString(Offset as usize, Kind, None, PSTR(Buffer.as_mut_ptr().cast()), Buffer.len() as u32) };
     if Result.is_err() {
         return String::new();
     }
     let Length = Buffer.iter().position(|&Unit| Unit == 0).unwrap_or(0);
-    String::from_utf16_lossy(&Buffer[..Length]).to_ascii_lowercase()
+    String::from_utf16_lossy(&Buffer[..Length])
+}
+
+fn VerbOf(Menu: &IContextMenu, Offset: u32) -> String {
+    let mut Verb = CommandText(Menu, Offset, GCS_VERBW);
+    Verb.make_ascii_lowercase();
+    Verb
 }
 
 pub fn ShowContextMenu(Window: HWND, Target: ContextTarget, ScreenX: i32, ScreenY: i32, Extended: bool) -> ContextOutcome {

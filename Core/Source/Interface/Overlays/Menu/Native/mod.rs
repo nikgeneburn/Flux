@@ -117,6 +117,7 @@ impl App {
         if let Some(Value) = State.Open.first_mut().filter(|Value| **Value >= Insert) {
             *Value += Added;
         }
+        self.HideTip();
         self.Invalidate();
     }
 }
@@ -173,13 +174,13 @@ fn Convert(Entries: Vec<ShellEntry>, Token: u64, Existing: &HashSet<String>, Dep
             if Children.iter().all(MenuEntry::IsSeparator) {
                 continue;
             }
-            let mut Group = MenuEntry::Group(&Entry.Label, 0, Children);
+            let mut Group = MenuEntry::Group(&Entry.Label, 0, Children).Enable(Entry.Enabled);
             Group.Image = Picture;
             Output.push(Group);
             continue;
         }
         let Some(Command) = Entry.Command else { continue };
-        let mut Item = MenuEntry::Item(&Entry.Label, 0, MenuAction::Shell { Token, Command, Usage: Key }).Enable(Entry.Enabled);
+        let mut Item = MenuEntry::Item(&Entry.Label, 0, MenuAction::Shell { Token, Command, Usage: Key, Help: Entry.Help }).Enable(Entry.Enabled);
         if Entry.Checked {
             Item = Item.Check(true);
         }
@@ -256,4 +257,18 @@ fn Rank(Extra: Vec<MenuEntry>, Usage: &ShellUsage) -> Vec<MenuEntry> {
     let mut Items: Vec<MenuEntry> = Extra.into_iter().filter(|Entry| !Entry.IsSeparator()).collect();
     Items.sort_by_key(|Entry| std::cmp::Reverse(Usage.Score(Entry)));
     Items
+}
+
+#[cfg(test)]
+mod Tests {
+    use super::*;
+
+    #[test]
+    fn DisabledShellSubmenuCannotBeOpened() {
+        let Child = ShellEntry { Label: "Preview".into(), Verb: String::new(), Help: String::new(), Command: Some(2), Enabled: true, Checked: false, Image: None, Children: Vec::new() };
+        let Group = ShellEntry { Label: "Tools".into(), Verb: String::new(), Help: String::new(), Command: None, Enabled: false, Checked: false, Image: None, Children: vec![Child] };
+        let Entries = Convert(vec![Group], 1, &HashSet::new(), 0, "");
+        assert!(!Entries[0].Enabled);
+        assert_eq!(super::super::Step(&Entries, None, true), None);
+    }
 }

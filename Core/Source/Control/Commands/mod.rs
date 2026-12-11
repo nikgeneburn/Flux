@@ -52,6 +52,7 @@ pub enum Command {
     Rename,
     Delete,
     DeletePermanently,
+    SecureDelete,
     NewFolder,
     NewFile,
     Copy,
@@ -81,6 +82,7 @@ pub enum Command {
     TogglePerformance,
     OpenCrashFolder,
     TestCrash,
+    RestartAsAdministrator,
     Exit,
     Module(u32),
 }
@@ -145,6 +147,7 @@ pub const Builtins: &[CommandInfo] = &[
     Info(Command::Rename, "File.Rename", "Rename", "F2"),
     Info(Command::Delete, "File.Delete", "Move to Recycle Bin", "Delete"),
     Info(Command::DeletePermanently, "File.DeletePermanently", "Delete Permanently", "Shift+Delete"),
+    Info(Command::SecureDelete, "File.SecureDelete", "Secure Delete (overwrite, then delete)", ""),
     Info(Command::NewFolder, "File.NewFolder", "New Folder", "Ctrl+Shift+N"),
     Info(Command::NewFile, "File.NewFile", "New Text File", "Ctrl+Alt+N"),
     Info(Command::Copy, "Edit.Copy", "Copy", "Ctrl+C Ctrl+Insert"),
@@ -174,6 +177,7 @@ pub const Builtins: &[CommandInfo] = &[
     Info(Command::TogglePerformance, "Diagnostics.TogglePerformance", "Toggle Performance Overlay", "F12"),
     Info(Command::OpenCrashFolder, "Diagnostics.OpenCrashReports", "Open Crash Reports Folder", ""),
     Info(Command::TestCrash, "Diagnostics.TestCrash", "Test Crash Reporter (terminates Flux)", ""),
+    Info(Command::RestartAsAdministrator, "App.RestartAsAdministrator", "Restart Flux as Administrator", ""),
     Info(Command::Exit, "App.Exit", "Exit Flux", "Alt+F4"),
 ];
 
