@@ -108,6 +108,7 @@ pub enum Hit {
     Tab { Pane: u8, Index: u16 },
     TabClose { Pane: u8, Index: u16 },
     TabNew { Pane: u8 },
+    TabOverflow { Pane: u8, Index: u32, Right: bool },
     TabStrip { Pane: u8 },
     Crumb { Pane: u8, Index: u16 },
     CrumbMenu { Pane: u8, Index: u16 },

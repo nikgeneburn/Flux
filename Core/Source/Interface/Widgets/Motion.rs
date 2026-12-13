@@ -11,6 +11,7 @@ pub enum Channel {
     Notice,
     Section(u8),
     Tab(usize),
+    TabSlide,
 }
 
 struct Track {
