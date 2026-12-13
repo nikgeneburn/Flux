@@ -1,4 +1,5 @@
 pub mod Sidebar;
+pub mod Tabs;
 
 use super::FileView::Columns::{CountText, WithCommas};
 use super::Widgets::Button;
@@ -17,7 +18,6 @@ const GlyphUp: u16 = 0xE74A;
 const GlyphRefresh: u16 = 0xE72C;
 const GlyphSearch: u16 = 0xE721;
 const GlyphClose: u16 = 0xE8BB;
-const GlyphAdd: u16 = 0xE710;
 const GlyphChevron: u16 = 0xE76C;
 const GlyphMinimize: u16 = 0xE921;
 const GlyphMaximize: u16 = 0xE922;
@@ -50,8 +50,8 @@ pub fn DrawTitleBar(App: &mut App, Area: Rect) {
         }
     }
     Remaining.Left = Mark.Right + 10.0;
-    let Title = App.Tab(App.ActivePane).Location.Title();
-    App.Draw.Label(&Title, Style::Small, Rect::New(Remaining.Left, Area.Top, 220.0, Area.Height()), Colors.TextMuted, Align::Left);
+    let Title = &App.Panes[App.ActivePane].Current().Header.Title;
+    App.Draw.Label(Title, Style::Small, Rect::New(Remaining.Left, Area.Top, 220.0, Area.Height()), Colors.TextMuted, Align::Left);
     let Controls = [(GlyphMinimize, Hit::Minimize), (if Platform::IsMaximized(App.Window) { GlyphRestore } else { GlyphMaximize }, Hit::Maximize), (GlyphClose, Hit::Close)];
     for (Glyph, Target) in Controls.iter().rev() {
         let Cell = Remaining.TakeRight(46.0);
@@ -96,66 +96,6 @@ pub fn CrumbTarget(App: &App, Pane: usize, Index: usize) -> Option<Location> {
     }
     let Root = App.Tab(Pane).Location.DirectoryPath()?.to_path_buf();
     Segments(&Root).into_iter().nth(Index - 1).map(|Segment| Location::Directory(Segment.Target))
-}
-
-fn DrawTabs(App: &mut App, Pane: usize, Area: Rect) {
-    let Colors = App.Theme.Colors.clone();
-    App.Draw.Fill(Area, Colors.Chrome);
-    App.Hits.Push(Area, Hit::TabStrip { Pane: Pane as u8 });
-    let Count = App.Panes[Pane].Tabs.len();
-    let Available = Area.Width() - 44.0;
-    let Titles: Vec<String> = App.Panes[Pane].Tabs.iter().map(|Tab| Tab.Title()).collect();
-    let Natural: Vec<f32> = Titles.iter().map(|Title| (App.Draw.MeasureString(Title, Style::Small) + 46.0).clamp(96.0, 220.0)).collect();
-    let Total: f32 = Natural.iter().sum();
-    let Shrink = if Total > Available { Available / Total } else { 1.0 };
-    let mut X = Area.Left + 6.0;
-    let ActivePane = App.ActivePane == Pane;
-    let TabKey = App.Panes[Pane].Tabs[App.Panes[Pane].Active.min(Count.saturating_sub(1))].Identifier;
-    let TabReveal = App.Motion.Watch(crate::Interface::Widgets::Motion::Channel::Tab(Pane), TabKey, 180, false);
-    for Index in 0..Count {
-        let Width = (Natural[Index] * Shrink).max(56.0);
-        let Cell = Rect::New(X, Area.Top + 4.0, Width, Area.Height() - 4.0);
-        X += Width + 2.0;
-        if Cell.Left > Area.Right - 40.0 {
-            break;
-        }
-        let Active = App.Panes[Pane].Active == Index;
-        let Target = Hit::Tab { Pane: Pane as u8, Index: Index as u16 };
-        let Hovered = App.Pointer.Hover == Target || matches!(App.Pointer.Hover, Hit::TabClose { Pane: P, Index: I } if P as usize == Pane && I as usize == Index);
-        if Active {
-            App.Draw.FillRounded(Rect { Bottom: Cell.Bottom + 4.0, ..Cell }, App.Theme.Sizes.Radius, Colors.Surface.Mix(Colors.Chrome, 1.0 - TabReveal));
-            if ActivePane {
-                let Line = (Cell.Width() - 2.0) * TabReveal;
-                App.Draw.Fill(Rect::New(Cell.Left + (Cell.Width() - Line) / 2.0, Cell.Top, Line, 2.0), Colors.Accent);
-            }
-        } else if Hovered {
-            App.Draw.FillRounded(Cell.Inset(0.0, 2.0), App.Theme.Sizes.Radius, Colors.Hover);
-        }
-        let Loading = App.Panes[Pane].Tabs[Index].State == LoadState::Loading;
-        let Label = Rect { Left: Cell.Left + 12.0, Right: Cell.Right - 26.0, ..Cell };
-        let Color = if Active { Colors.Text } else { Colors.TextMuted };
-        App.Draw.Label(&Titles[Index], Style::Small, Label, Color, Align::Left);
-        if Loading {
-            App.Draw.Fill(Rect::New(Cell.Left + 6.0, Cell.Bottom - 3.0, Cell.Width() - 12.0, 1.0), Colors.Accent.WithAlpha(0.6));
-        }
-        App.Hits.Push(Cell, Target);
-        if Active || Hovered {
-            let Close = Rect::New(Cell.Right - 24.0, Cell.Top + (Cell.Height() - 18.0) / 2.0, 18.0, 18.0);
-            let CloseTarget = Hit::TabClose { Pane: Pane as u8, Index: Index as u16 };
-            if App.Pointer.Hover == CloseTarget {
-                App.Draw.FillRounded(Close, 2.0, Colors.Pressed);
-            }
-            App.Draw.Glyph(GlyphClose, Style::IconSmall, Close, Colors.TextMuted);
-            App.Hits.Push(Close, CloseTarget);
-        }
-    }
-    let Plus = Rect::New(X.min(Area.Right - 34.0), Area.Top + 5.0, 28.0, Area.Height() - 8.0);
-    let PlusTarget = Hit::TabNew { Pane: Pane as u8 };
-    if App.Pointer.Hover == PlusTarget {
-        App.Draw.FillRounded(Plus, App.Theme.Sizes.Radius, Colors.Hover);
-    }
-    App.Draw.Glyph(GlyphAdd, Style::IconSmall, Plus, Colors.TextMuted);
-    App.Hits.Push(Plus, PlusTarget);
 }
 
 fn DrawBreadcrumbs(App: &mut App, Pane: usize, Area: Rect) {
@@ -306,7 +246,7 @@ fn DrawToolbar(App: &mut App, Pane: usize, Area: Rect) {
 pub fn DrawPaneHeader(App: &mut App, Pane: usize, Area: Rect) {
     let mut Remaining = Area;
     let Tabs = Remaining.TakeTop(App.Theme.Sizes.TabHeight);
-    DrawTabs(App, Pane, Tabs);
+    Tabs::DrawStrip(App, Pane, Tabs);
     DrawToolbar(App, Pane, Remaining);
 }
 

@@ -348,7 +348,7 @@ impl App {
             MenuEntry::Item("Close tab", 0xE8BB, MenuAction::Choice(1)).Keys(self, Command::CloseTab),
             MenuEntry::Item("Close other tabs", 0, MenuAction::Choice(2)).Enable(self.Panes[Pane].Tabs.len() > 1),
             MenuEntry::Item("Duplicate tab", 0xE8C8, MenuAction::Choice(3)).Keys(self, Command::DuplicateTab),
-            MenuEntry::Item("Move to other pane", 0xE8A9, MenuAction::Choice(4)).Enable(self.Settings.DualPane),
+            MenuEntry::Item("Move to other pane", 0xE8A9, MenuAction::Choice(4)).Enable(self.CanTransferTab(Pane)),
             MenuEntry::Separator(),
             Run(self, "Reopen closed tab", 0xE7A7, Command::ReopenTab).Enable(!self.Panes[Pane].Closed.is_empty()),
         ];
@@ -504,7 +504,7 @@ impl App {
                     let Target = self.Panes[Pane].Tabs[Index].Location.clone();
                     self.OpenTab(Pane, Target);
                 }
-                4 => self.TransferTab(Pane, Index),
+                4 => self.MoveTab(Pane, Index, 1 - Pane, self.Panes[1 - Pane].Tabs.len()),
                 _ => {}
             },
             MenuPurpose::Crumb { Pane, Base, Children } => {

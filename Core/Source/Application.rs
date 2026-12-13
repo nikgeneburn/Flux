@@ -12,6 +12,7 @@ use crate::FileSystem::Sorting::{SortKey, SortSpec};
 use crate::FileSystem::Watcher::{ChangeBatch, Watcher};
 use crate::FileSystem::{Listing, Location};
 use crate::Interface::Chrome::Sidebar::SidebarState;
+use crate::Interface::Chrome::Tabs::{TabAnimation, TabDrag};
 use crate::Interface::Media::{Media, MediaResult};
 use crate::Interface::Overlays::Inspector::{InspectorState, PreviewContent};
 use crate::Interface::Overlays::Overlay;
@@ -83,7 +84,7 @@ pub enum DragState {
     Rubber { Pane: usize, StartX: f32, StartY: f32, X: f32, Y: f32, Base: Vec<u32> },
     Split { Kind: Splitter, StartX: f32, StartValue: f32 },
     Column { Column: usize, StartX: f32, StartWidth: f32 },
-    TabMove { Pane: usize, Index: usize, StartX: f32, Moved: bool },
+    TabMove(TabDrag),
     Thumb { Pane: usize, Grab: f32 },
     Text { Target: Hit },
 }
@@ -111,6 +112,7 @@ pub struct PointerState {
     pub X: f32,
     pub Y: f32,
     pub Hover: Hit,
+    pub Pressed: Hit,
     pub Drag: DragState,
     pub Tracking: bool,
 }
@@ -171,6 +173,7 @@ pub struct App {
     pub ShellFresh: bool,
     pub Tip: crate::Interface::Overlays::Tips::TipState,
     pub Motion: Motion,
+    pub TabAnimation: TabAnimation,
     pub Logo: Option<(u64, u32, windows::Win32::Graphics::Direct2D::ID2D1Bitmap)>,
 }
 
@@ -402,7 +405,7 @@ impl App {
             Focus: Focus::List,
             Rename: None,
             Overlay: None,
-            Pointer: PointerState { X: -1.0, Y: -1.0, Hover: Hit::Nothing, Drag: DragState::Idle, Tracking: false },
+            Pointer: PointerState { X: -1.0, Y: -1.0, Hover: Hit::Nothing, Pressed: Hit::Nothing, Drag: DragState::Idle, Tracking: false },
             DropHover: None,
             Sink,
             Queue,
@@ -436,6 +439,7 @@ impl App {
             ShellFresh: false,
             Tip: Default::default(),
             Motion: Motion::New(Settings.Animations),
+            TabAnimation: TabAnimation::default(),
             Logo: None,
             Theme: Look,
             Settings,
@@ -632,7 +636,12 @@ impl App {
                 self.OnWheel(Delta, Message == WM_MOUSEHWHEEL, CursorX as f32 / Scale, CursorY as f32 / Scale);
                 Some(LRESULT(0))
             }
+            WM_CANCELMODE | WM_KILLFOCUS if matches!(self.Pointer.Drag, DragState::TabMove(_)) => {
+                self.EndTabDrag();
+                None
+            }
             WM_CAPTURECHANGED => {
+                self.Pointer.Pressed = Hit::Nothing;
                 if !matches!(self.Pointer.Drag, DragState::Idle) {
                     self.Pointer.Drag = DragState::Idle;
                     self.Invalidate();
@@ -768,6 +777,7 @@ impl App {
         self.Media.BeginFrame(&self.Draw);
         self.Motion.BeginFrame();
         if self.Draw.Begin(self.Theme.Colors.Background) {
+            crate::Interface::Chrome::Tabs::BeginFrame(self);
             self.Hits.Clear();
             self.Compose();
             self.Media.EndFrame();
@@ -833,6 +843,7 @@ impl App {
             self.DrawPane(0, Area);
             self.ViewAreas[1] = Rect::default();
         }
+        crate::Interface::Chrome::Tabs::DrawFloating(self);
         crate::Interface::Overlays::DrawOverlay(self);
         crate::Interface::Overlays::Tips::Draw(self);
     }
@@ -912,6 +923,9 @@ impl App {
     pub fn ReloadTheme(&mut self) {
         self.Theme = Theme::Load(&self.Settings.Theme, self.Settings.Density, &self.Paths.ThemesDirectory());
         let _ = self.Draw.RebuildFormats(&self.Settings.FontFamily, &self.Theme.Sizes);
+        for Tab in self.Panes.iter_mut().flat_map(|Pane| &mut Pane.Tabs) {
+            Tab.Header.ResetWidth();
+        }
         Platform::ApplyDarkFrame(self.Window, self.Theme.IsDark);
         Platform::Menus::ApplyMenuTheme(self.Theme.IsDark);
         self.Invalidate();

@@ -3,6 +3,7 @@ use crate::Application::{App, DragState, DropHover, Focus};
 use crate::FileSystem::{IsServerPath, Location, Resolve};
 use crate::FileSystem::Enumerate;
 use crate::FileSystem::Sorting::{Fold, StartsWithFolded};
+use crate::Interface::Chrome::Tabs::TabDrag;
 use crate::Interface::FileView;
 use crate::Interface::Widgets::{EditOutcome, OffsetForThumb};
 use crate::Interface::{Hit, Splitter};
@@ -11,7 +12,7 @@ use crate::Platform::Clipboard::{EffectCopy, EffectMove};
 use crate::Platform::{self, Modifiers};
 use crate::Services::Config::ColumnKind;
 use std::path::PathBuf;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::GetMessageTime;
 
 fn IsNavigationKey(Key: u16) -> bool {
@@ -47,6 +48,10 @@ fn IsButtonHit(Target: Hit) -> bool {
 
 impl App {
     pub fn OnKeyDown(&mut self, Key: u16, System: bool) -> bool {
+        if Key == VK_ESCAPE.0 && matches!(self.Pointer.Drag, DragState::TabMove(_)) {
+            self.EndTabDrag();
+            return true;
+        }
         let (Control, Shift, Alt) = Modifiers();
         let Pane = self.ActivePane;
         match self.Focus {
@@ -331,6 +336,9 @@ impl App {
     }
 
     pub fn OnMouseDown(&mut self, Button: u8, X: f32, Y: f32, Double: bool) {
+        if matches!(self.Pointer.Drag, DragState::TabMove(_)) {
+            return;
+        }
         let (Target, Area) = self.Hits.Find(X, Y);
         let EditingBefore = (self.Focus == Focus::Address).then_some(self.ActivePane);
         let (Control, Shift, _) = Modifiers();
@@ -356,6 +364,7 @@ impl App {
             self.Focus = Focus::List;
         }
         Platform::Capture(self.Window);
+        self.Pointer.Pressed = Hit::Nothing;
         if self.Overlay.is_some()
             && !matches!(Target, Hit::PaletteRow(_) | Hit::PaletteInput | Hit::PromptButton(_) | Hit::PromptInput | Hit::PromptToggle | Hit::ModuleAction { .. } | Hit::MenuRow { .. } | Hit::SettingsRow(_) | Hit::Overlay)
         {
@@ -366,14 +375,19 @@ impl App {
         }
         if Button == 0 && IsButtonHit(Target) {
             self.Pointer.Drag = DragState::Idle;
+            self.Pointer.Pressed = Target;
             self.Pointer.Hover = Target;
             self.Invalidate();
             return;
         }
         match (Button, Target) {
             (0, Hit::Tab { Pane: TabPane, Index }) => {
-                self.ActivateTab(TabPane as usize, Index as usize);
-                self.Pointer.Drag = DragState::TabMove { Pane: TabPane as usize, Index: Index as usize, StartX: X, Moved: false };
+                if let Some(Tab) = self.Panes[TabPane as usize].Tabs.get(Index as usize) {
+                    let Drag = TabDrag::New(Tab.Identifier, Area, X, Y);
+                    self.ActivateTab(TabPane as usize, Index as usize);
+                    self.Pointer.Hover = Target;
+                    self.Pointer.Drag = DragState::TabMove(Drag);
+                }
             }
             (0, Hit::TabStrip { Pane: StripPane }) if Double => self.Execute(if StripPane as usize == Pane { Command::NewTab } else { Command::NewTab }),
             (0, Hit::Address { Pane: AddressPane }) => {
@@ -507,11 +521,34 @@ impl App {
         self.RefreshInspector();
     }
 
+    pub fn EndTabDrag(&mut self) {
+        self.Pointer.Drag = DragState::Idle;
+        self.Pointer.Hover = Hit::Nothing;
+        Platform::Release();
+        self.Invalidate();
+    }
+
     pub fn OnMouseUp(&mut self, Button: u8, X: f32, Y: f32) {
+        if let DragState::TabMove(mut Drag) = self.Pointer.Drag {
+            if Button == 0 {
+                self.Pointer.X = X;
+                self.Pointer.Y = Y;
+                Drag.Update(X, Y);
+                let Destination = Drag.Destination(self, X, Y);
+                self.EndTabDrag();
+                if let Some(Slot) = Destination {
+                    let Pane = self.ActivePane;
+                    self.MoveTab(Pane, self.Panes[Pane].Active, Slot.Pane, Slot.Index);
+                } else {
+                    self.OnMouseMove(X, Y);
+                }
+            }
+            return;
+        }
         let (Target, _) = self.Hits.Find(X, Y);
         let Drag = std::mem::replace(&mut self.Pointer.Drag, DragState::Idle);
+        let Pressed = std::mem::replace(&mut self.Pointer.Pressed, Hit::Nothing);
         Platform::Release();
-        let Pressed = self.Pointer.Hover;
         match Drag {
             DragState::Pending { Pane, Index, .. } if Button == 0 => {
                 let (Control, Shift, _) = Modifiers();
@@ -714,22 +751,10 @@ impl App {
                 }
                 Repaint = true;
             }
-            DragState::TabMove { Pane, Index, StartX, Moved } => {
-                if Moved || (X - StartX).abs() > 8.0 {
-                    if let Hit::Tab { Pane: OverPane, Index: Over } = Target {
-                        if OverPane as usize == Pane && Over as usize != Index {
-                            self.MoveTab(Pane, Index, Over as usize);
-                            self.Pointer.Drag = DragState::TabMove { Pane, Index: Over as usize, StartX, Moved: true };
-                        } else {
-                            self.Pointer.Drag = DragState::TabMove { Pane, Index, StartX, Moved: true };
-                        }
-                    } else if let Some(Hit::TabStrip { Pane: OverPane }) | Some(Hit::TabNew { Pane: OverPane }) = Some(Target) {
-                        if OverPane as usize != Pane {
-                            self.TransferTab(Pane, Index);
-                            let NewIndex = self.Panes[OverPane as usize].Tabs.len() - 1;
-                            self.Pointer.Drag = DragState::TabMove { Pane: OverPane as usize, Index: NewIndex, StartX: X, Moved: true };
-                        }
-                    }
+            DragState::TabMove(mut Drag) => {
+                if Drag.Update(X, Y) {
+                    self.Pointer.Drag = DragState::TabMove(Drag);
+                    self.Pointer.Hover = Hit::Nothing;
                     Repaint = true;
                 }
             }
@@ -752,6 +777,9 @@ impl App {
     }
 
     pub fn OnWheel(&mut self, Delta: f32, Horizontal: bool, X: f32, Y: f32) {
+        if matches!(self.Pointer.Drag, DragState::TabMove(_)) {
+            return;
+        }
         let (Target, _) = self.Hits.Find(X, Y);
         let (Control, Shift, _) = Modifiers();
         if self.Overlay.is_some() {

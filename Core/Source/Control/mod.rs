@@ -74,6 +74,7 @@ impl App {
             }
             Tab.Forward.clear();
         }
+        Tab.Header = crate::Interface::Chrome::Tabs::TabHeader::New(&Target);
         Tab.Location = Target;
         Tab.PendingFocus = FocusName;
         Tab.Filter.Clear();
@@ -564,7 +565,26 @@ impl App {
         }
     }
 
-    pub fn MoveTab(&mut self, Pane: usize, From: usize, To: usize) {
+    pub fn CanTransferTab(&self, Pane: usize) -> bool {
+        self.Settings.DualPane && self.Panes[Pane].Tabs.len() > 1
+    }
+
+    pub fn MoveTab(&mut self, Pane: usize, From: usize, Target: usize, To: usize) {
+        if Target != Pane {
+            if !self.CanTransferTab(Pane) || From >= self.Panes[Pane].Tabs.len() || To > self.Panes[Target].Tabs.len() {
+                return;
+            }
+            let Item = self.Panes[Pane].Tabs.remove(From);
+            if self.Panes[Pane].Active >= self.Panes[Pane].Tabs.len() || self.Panes[Pane].Active > From {
+                self.Panes[Pane].Active = self.Panes[Pane].Active.saturating_sub(1);
+            }
+            self.Panes[Target].Tabs.insert(To, Item);
+            self.EnsureLoaded(Pane);
+            self.RequestFreeSpace(Pane);
+            self.WatchFolderSizes(Pane);
+            self.ActivateTab(Target, To);
+            return;
+        }
         let Tabs = &mut self.Panes[Pane].Tabs;
         if From >= Tabs.len() || To >= Tabs.len() || From == To {
             return;
@@ -579,23 +599,6 @@ impl App {
         } else if From > *Active && To <= *Active {
             *Active += 1;
         }
-        self.Invalidate();
-    }
-
-    pub fn TransferTab(&mut self, From: usize, Index: usize) {
-        if !self.Settings.DualPane || self.Panes[From].Tabs.len() < 2 {
-            return;
-        }
-        let Item = self.Panes[From].Tabs.remove(Index);
-        if self.Panes[From].Active >= self.Panes[From].Tabs.len() || self.Panes[From].Active > Index {
-            self.Panes[From].Active = self.Panes[From].Active.saturating_sub(1);
-        }
-        let Target = 1 - From;
-        self.Panes[Target].Tabs.push(Item);
-        self.Panes[Target].Active = self.Panes[Target].Tabs.len() - 1;
-        self.ActivePane = Target;
-        self.EnsureLoaded(From);
-        self.EnsureLoaded(Target);
         self.Invalidate();
     }
 

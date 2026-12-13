@@ -2,6 +2,7 @@ use crate::FileSystem::Enumerate::OwnedEntry;
 use crate::FileSystem::Search::Query;
 use crate::FileSystem::Sorting::{self, SortKey, SortSpec};
 use crate::FileSystem::{AttributeHidden, AttributeSystem, FlagRemoved, FlagSelected, Listing, Location, RawEntry};
+use crate::Interface::Chrome::Tabs::TabHeader;
 use crate::Interface::Widgets::{LineEdit, Scroller};
 use crate::Services::Config::ViewMode;
 use crate::Services::Workers::{CancelToken, NewIdentifier};
@@ -22,6 +23,7 @@ pub struct Report {
 
 pub struct Tab {
     pub Identifier: u64,
+    pub Header: TabHeader,
     pub Location: Location,
     pub Back: Vec<Location>,
     pub Forward: Vec<Location>,
@@ -66,6 +68,7 @@ impl Tab {
     pub fn New(Location: Location, View: ViewMode, Sort: SortSpec, ItemSize: f32) -> Tab {
         Tab {
             Identifier: NewIdentifier(),
+            Header: TabHeader::New(&Location),
             Location,
             Back: Vec::new(),
             Forward: Vec::new(),
@@ -91,10 +94,6 @@ impl Tab {
             Status: None,
             ItemSize,
         }
-    }
-
-    pub fn Title(&self) -> String {
-        self.Location.Title()
     }
 
     pub fn ResetContent(&mut self) {
