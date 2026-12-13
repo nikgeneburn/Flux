@@ -71,7 +71,6 @@ impl App {
             }
             ShellMenuUpdate::Ready { Token, Entries } => (Token, Entries),
         };
-        let Room = self.Height - 8.0;
         let Inline = self.Settings.ShellActionsInline;
         self.ShellUsage.Ensure(self.Paths.MenuUsageFile());
         let Usage = &self.ShellUsage;
@@ -79,6 +78,7 @@ impl App {
         if Token == 0 || State.Token != Token {
             return;
         }
+        let Room = State.Selected.first().and_then(|Root| Root.WorkArea).map_or(self.Height, |Area| Area.Height()) - 8.0;
         let Existing = OwnLabels(&State.Entries);
         let Extra = Rank(Convert(Entries, Token, &Existing, 0, ""), Usage);
         if Extra.is_empty() {
@@ -86,15 +86,15 @@ impl App {
         }
         let Anchor = State.Entries.iter().position(|Entry| matches!(Entry.Action, Some(MenuAction::Run(Command::Properties)))).unwrap_or(State.Entries.len());
         let Insert = if Anchor > 0 && State.Entries[Anchor - 1].IsSeparator() { Anchor - 1 } else { Anchor };
-        let Height = |Entries: &[MenuEntry]| Entries.iter().map(|Entry| if Entry.IsSeparator() { super::SeparatorHeight } else { super::RowHeight }).sum::<f32>();
-        let mut Free = Room - 8.0 - Height(&State.Entries) - super::SeparatorHeight - super::RowHeight;
+        let Height: f32 = State.Entries.iter().map(MenuEntry::Height).sum();
+        let mut Free = Room - 8.0 - Height - super::SeparatorHeight - super::RowHeight;
         let mut Block = vec![MenuEntry::Separator()];
         let mut Rest = Extra.into_iter().peekable();
         let mut Shown = 0usize;
         while Inline {
             let Some(Next) = Rest.peek() else { break };
             let Separator = Next.IsSeparator();
-            let Cost = if Separator { super::SeparatorHeight } else { super::RowHeight };
+            let Cost = Next.Height();
             if Cost > Free || (!Separator && Shown >= InlineLimit) {
                 break;
             }
@@ -111,8 +111,11 @@ impl App {
         }
         let Added = Block.len();
         State.Entries.splice(Insert..Insert, Block);
-        if let Some(Value) = State.Selected.first_mut().and_then(Option::as_mut).filter(|Value| **Value >= Insert) {
-            *Value += Added;
+        if let Some(Root) = State.Selected.first_mut() {
+            Root.Width = 0.0;
+            if let Some(Value) = Root.Index.as_mut().filter(|Value| **Value >= Insert) {
+                *Value += Added;
+            }
         }
         if let Some(Value) = State.Open.first_mut().filter(|Value| **Value >= Insert) {
             *Value += Added;

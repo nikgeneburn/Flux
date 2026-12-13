@@ -246,6 +246,9 @@ impl App {
             return;
         }
         let WasShown = self.Tip.Shown;
+        if let Some(Overlay::Menu(State)) = &mut self.Overlay {
+            State.HideTip();
+        }
         self.Tip = TipState { Target, Shown: false };
         Platform::StopTimer(self.Window, Platform::TimerTooltip);
         if Text(self, Target).is_some() {
@@ -271,6 +274,9 @@ impl App {
             return;
         }
         self.Tip.Target = Hit::Nothing;
+        if let Some(Overlay::Menu(State)) = &mut self.Overlay {
+            State.HideTip();
+        }
         Platform::StopTimer(self.Window, Platform::TimerTooltip);
         if self.Tip.Shown {
             self.Tip.Shown = false;
@@ -297,15 +303,27 @@ pub fn Draw(App: &mut App) {
     let Height = App.Draw.WrappedHeight(&Wide, Width, false);
     let BoxWidth = Width + Padding * 2.0;
     let BoxHeight = Height + Padding * 2.0;
-    let mut Left = App.Pointer.X + 14.0;
-    let mut Top = App.Pointer.Y + 22.0;
-    if Left + BoxWidth > App.Width - 4.0 {
-        Left = (App.Width - 4.0 - BoxWidth).max(4.0);
-    }
-    if Top + BoxHeight > App.Height - 4.0 {
-        Top = (App.Pointer.Y - 8.0 - BoxHeight).max(4.0);
-    }
+    let WorkArea = match &App.Overlay {
+        Some(Overlay::Menu(State)) => State.TipBounds(),
+        _ => None,
+    };
+    let Bounds = WorkArea.unwrap_or_else(|| Rect::New(0.0, 0.0, App.Width, App.Height)).Inset(4.0, 4.0);
+    let Left = (App.Pointer.X + 14.0).min(Bounds.Right - BoxWidth).max(Bounds.Left);
+    let Below = App.Pointer.Y + 22.0;
+    let Top = if Below + BoxHeight <= Bounds.Bottom { Below } else { (App.Pointer.Y - 8.0 - BoxHeight).max(Bounds.Top) };
     let Box = Rect::New(Left, Top, BoxWidth, BoxHeight);
+    if WorkArea.is_some() {
+        let mut Overlay = App.Overlay.take();
+        if let Some(Overlay::Menu(State)) = &mut Overlay {
+            if let Err(Error) = State.DrawTip(App, Box, &Wide, Padding) {
+                State.HideTip();
+                App.HideTip();
+                App.Fail("Could not display the menu tooltip", &Error.message());
+            }
+        }
+        App.Overlay = Overlay;
+        return;
+    }
     App.Draw.FillRounded(Rect::New(Box.Left + 1.0, Box.Top + 2.0, Box.Width(), Box.Height()), 6.0, Colors.Scrim);
     App.Draw.FillRounded(Box, 6.0, Colors.Raised);
     App.Draw.StrokeRounded(Box, 6.0, Colors.BorderStrong, 1.0);

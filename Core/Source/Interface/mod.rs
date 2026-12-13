@@ -225,7 +225,13 @@ impl Renderer {
     pub fn New(Window: HWND, Dpi: f32, FontFamily: &str, Sizes: &Metrics) -> windows::core::Result<Renderer> {
         let Factory: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         let Write: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        let mut Output = Renderer {
+        let mut Output = Self::ForWindow(Window, Dpi, Factory, Write);
+        Output.RebuildFormats(FontFamily, Sizes)?;
+        Ok(Output)
+    }
+
+    fn ForWindow(Window: HWND, Dpi: f32, Factory: ID2D1Factory, Write: IDWriteFactory) -> Self {
+        Renderer {
             Factory,
             Write,
             Target: None,
@@ -237,12 +243,25 @@ impl Renderer {
             MonoWrapFormat: None,
             Scratch: Vec::with_capacity(512),
             Dpi,
-            Generation: 1,
+            Generation: crate::Services::Workers::NewIdentifier(),
             PixelWidth: 0,
             PixelHeight: 0,
-        };
-        Output.RebuildFormats(FontFamily, Sizes)?;
-        Ok(Output)
+        }
+    }
+
+    pub fn ForPopup(&self, Window: HWND) -> Self {
+        let mut Output = Self::ForWindow(Window, self.Dpi, self.Factory.clone(), self.Write.clone());
+        Output.Formats = self.Formats.clone();
+        Output.WrapFormat = self.WrapFormat.clone();
+        Output.MonoWrapFormat = self.MonoWrapFormat.clone();
+        Output
+    }
+
+    pub fn SetOrigin(&self, X: f32, Y: f32) {
+        if let Some(Target) = &self.Target {
+            let Transform = windows_numerics::Matrix3x2::translation(-self.Snap(X), -self.Snap(Y));
+            unsafe { Target.SetTransform(&Transform) };
+        }
     }
 
     fn FontExists(&self, Family: &str) -> bool {
@@ -316,7 +335,7 @@ impl Renderer {
         self.Target = None;
         self.Brush = None;
         self.Gradient = None;
-        self.Generation += 1;
+        self.Generation = crate::Services::Workers::NewIdentifier();
     }
 
     fn EnsureTarget(&mut self) -> bool {

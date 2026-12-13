@@ -460,8 +460,14 @@ pub fn DragText(App: &mut App, Target: Hit, X: f32) {
     }
 }
 
-pub fn OverlayWheel(App: &mut App, Delta: f32) {
+pub fn OverlayWheel(App: &mut App, Delta: f32, X: f32, Y: f32) {
     match &mut App.Overlay {
+        Some(Overlay::Menu(State)) => {
+            if !State.Wheel(Delta, X, Y) {
+                return;
+            }
+            App.Pointer.Hover = Hit::Nothing;
+        }
         Some(Overlay::Palette(State)) => {
             let Steps = (Delta / 120.0 * 3.0) as isize;
             let Maximum = State.Items.len().saturating_sub(VisibleRows);
@@ -710,7 +716,7 @@ pub fn DrawOverlay(App: &mut App) {
         1 => DrawPalette(App, Shifted),
         2 => DrawPrompt(App, Shifted),
         3 => DrawModules(App, Shifted),
-        4 => Menu::DrawMenu(App),
+        4 => return Menu::DrawMenu(App, Reveal),
         _ => Menu::Settings::DrawSettings(App, Shifted),
     }
     if Reveal < 1.0 {

@@ -1,18 +1,20 @@
 pub mod Native;
+mod Popup;
 pub mod Settings;
 
 use super::Overlay;
-use crate::Application::{App, Deferred, Focus};
+use crate::Application::{App, Deferred, DragState, Focus};
 use crate::Control::Commands::Command;
 use crate::FileSystem::Sorting::SortKey;
 use crate::FileSystem::{Location, Parent};
+use crate::Interface::Widgets::{DrawScrollbar, OffsetForThumb, ScrollbarThumb};
 use crate::Interface::{Align, Hit, Rect, Style};
 use crate::Platform::Shell::{self, Terminal};
 use crate::Services::Config::{ColumnKind, ViewMode};
 use crate::Services::Modules::Requirement;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP};
 
 const GlyphCheck: u16 = 0xE73E;
 const GlyphChevron: u16 = 0xE76C;
@@ -93,10 +95,55 @@ impl MenuEntry {
     fn IsSeparator(&self) -> bool {
         self.Label.is_empty()
     }
+
+    fn Height(&self) -> f32 {
+        if self.IsSeparator() { SeparatorHeight } else { RowHeight }
+    }
 }
 
 fn Run(App: &App, Label: &str, Glyph: u16, Item: Command) -> MenuEntry {
     MenuEntry::Item(Label, Glyph, MenuAction::Run(Item)).Keys(App, Item)
+}
+
+#[derive(Default)]
+pub struct MenuSelection {
+    Index: Option<usize>,
+    Offset: f32,
+    Panel: Rect,
+    Width: f32,
+    Content: f32,
+    WorkArea: Option<Rect>,
+    Window: Option<Box<Popup::Surface>>,
+    Tip: Option<Box<Popup::Surface>>,
+}
+
+impl MenuSelection {
+    fn Measure(&mut self, App: &mut App, Entries: &[MenuEntry]) {
+        self.Width = 180.0;
+        self.Content = 0.0;
+        for Entry in Entries {
+            self.Content += Entry.Height();
+            if Entry.IsSeparator() {
+                continue;
+            }
+            let Label = App.Draw.MeasureString(&Entry.Label, Style::Body);
+            let Shortcut = if Entry.Shortcut.is_empty() { 0.0 } else { App.Draw.MeasureString(&Entry.Shortcut, Style::Small) + 24.0 };
+            self.Width = self.Width.max(36.0 + Label + Shortcut + 34.0);
+        }
+    }
+
+    fn Viewport(&self) -> Rect {
+        self.Panel.Inset(Padding, Padding)
+    }
+
+    fn Maximum(&self) -> f32 {
+        (self.Content - self.Viewport().Height()).max(0.0)
+    }
+
+    fn Track(&self) -> Option<Rect> {
+        let View = self.Viewport();
+        (self.Maximum() > 0.5 && View.Width() > ScrollWidth).then_some(Rect { Left: View.Right - ScrollWidth, ..View })
+    }
 }
 
 pub struct MenuState {
@@ -105,7 +152,7 @@ pub struct MenuState {
     pub X: f32,
     pub Y: f32,
     pub Open: Vec<usize>,
-    pub Selected: Vec<Option<usize>>,
+    pub Selected: Vec<MenuSelection>,
     pub Token: u64,
 }
 
@@ -125,18 +172,64 @@ impl MenuState {
     }
 
     fn OpenAt(&mut self, Level: usize, Index: usize, SelectFirst: bool) {
-        self.Open.truncate(Level);
-        self.Selected.truncate(Level + 1);
-        self.Selected.resize(Level + 1, None);
+        if self.Open.get(Level) == Some(&Index) {
+            if SelectFirst {
+                let First = Step(self.Level(Level + 1), None, true);
+                self.CloseFrom(Level + 1);
+                self.Selected[Level + 1].Index = First;
+            }
+            return;
+        }
+        self.CloseFrom(Level);
         self.Open.push(Index);
         let First = if SelectFirst { Step(self.Level(Level + 1), None, true) } else { None };
-        self.Selected.push(First);
+        let WorkArea = self.Selected[Level].WorkArea;
+        self.Selected.push(MenuSelection { Index: First, WorkArea, ..MenuSelection::default() });
     }
 
     fn CloseFrom(&mut self, Level: usize) {
         self.Open.truncate(Level);
-        self.Selected.truncate(Level + 1);
-        self.Selected.resize(Level + 1, None);
+        self.Selected.resize_with(Level + 1, MenuSelection::default);
+    }
+
+    pub fn PanelAt(&self, X: f32, Y: f32) -> Option<usize> {
+        self.Selected.iter().rposition(|Selection| Selection.Panel.Contains(X, Y))
+    }
+
+    fn ScrollTo(&mut self, Level: usize, Offset: f32) -> bool {
+        let Selection = &mut self.Selected[Level];
+        let Offset = Offset.clamp(0.0, Selection.Maximum());
+        if Selection.Offset == Offset {
+            return false;
+        }
+        Selection.Offset = Offset;
+        Selection.Index = None;
+        self.CloseFrom(Level);
+        true
+    }
+
+    pub fn Wheel(&mut self, Delta: f32, X: f32, Y: f32) -> bool {
+        let Some(Level) = self.PanelAt(X, Y) else { return false };
+        self.ScrollTo(Level, self.Selected[Level].Offset - Delta / 120.0 * 3.0 * RowHeight)
+    }
+
+    pub fn PressScrollbar(&mut self, X: f32, Y: f32) -> Option<DragState> {
+        let Level = self.PanelAt(X, Y)?;
+        let Selection = &self.Selected[Level];
+        let Track = Selection.Track().filter(|Area| Area.Contains(X, Y))?;
+        let Thumb = ScrollbarThumb(Track, Selection.Offset, Selection.Content, Track.Height())?;
+        if Thumb.Contains(X, Y) {
+            return Some(DragState::MenuThumb { Level, Grab: Y - Thumb.Top });
+        }
+        let Page = (Track.Height() - RowHeight).max(RowHeight);
+        self.ScrollTo(Level, Selection.Offset + if Y < Thumb.Top { -Page } else { Page });
+        None
+    }
+
+    pub fn DragScrollbar(&mut self, Level: usize, Top: f32) -> bool {
+        let Some(Selection) = self.Selected.get(Level) else { return false };
+        let Some(Track) = Selection.Track() else { return false };
+        self.ScrollTo(Level, OffsetForThumb(Track, Top, Selection.Content, Track.Height()))
     }
 }
 
@@ -146,7 +239,8 @@ impl App {
             return;
         }
         self.HideTip();
-        self.Overlay = Some(Overlay::Menu(MenuState { Purpose, Entries, X, Y, Open: Vec::new(), Selected: vec![None], Token: 0 }));
+        let Root = MenuSelection { WorkArea: Popup::Bounds(self, X, Y), ..MenuSelection::default() };
+        self.Overlay = Some(Overlay::Menu(MenuState { Purpose, Entries, X, Y, Open: Vec::new(), Selected: vec![Root], Token: 0 }));
         self.Focus = Focus::Overlay;
         self.Invalidate();
     }
@@ -561,52 +655,100 @@ impl App {
 
 const RowHeight: f32 = 28.0;
 const SeparatorHeight: f32 = 9.0;
+const Padding: f32 = 4.0;
+const ScrollWidth: f32 = 10.0;
 
-fn PanelSize(App: &mut App, Entries: &[MenuEntry]) -> (f32, f32) {
-    let mut Width: f32 = 180.0;
-    let mut Height = 8.0;
-    for Entry in Entries {
-        if Entry.IsSeparator() {
-            Height += SeparatorHeight;
-            continue;
-        }
-        Height += RowHeight;
-        let Label = App.Draw.MeasureString(&Entry.Label, Style::Body);
-        let Shortcut = if Entry.Shortcut.is_empty() { 0.0 } else { App.Draw.MeasureString(&Entry.Shortcut, Style::Small) + 24.0 };
-        Width = Width.max(36.0 + Label + Shortcut + 34.0);
-    }
-    (Width.min(420.0), Height)
+enum Anchor {
+    Point { X: f32, Y: f32 },
+    Row { Parent: Rect, Item: Rect },
 }
 
-fn DrawPanel(App: &mut App, Entries: &[MenuEntry], X: f32, Y: f32, Level: u8, Highlight: Option<usize>, Opened: Option<usize>) -> (Rect, Vec<Rect>) {
+fn PlacePanel(App: &mut App, Entries: &[MenuEntry], Anchor: Anchor, Selection: &mut MenuSelection, Opened: Option<usize>) {
+    if Selection.Width == 0.0 {
+        Selection.Measure(App, Entries);
+    }
+    let Window = Selection.WorkArea.unwrap_or_else(|| Rect::New(0.0, 0.0, App.Width, App.Height)).Inset(Padding, Padding);
+    let FullHeight = Selection.Content + 2.0 * Padding;
+    let Height = FullHeight.min(Window.Height());
+    let Bar = if FullHeight > Height + 0.5 { ScrollWidth } else { 0.0 };
+    let Width = (Selection.Width + Bar).min(420.0).min(Window.Width());
+    let (X, Below, Above) = match Anchor {
+        Anchor::Point { X, Y } => (X, Y, Y),
+        Anchor::Row { Parent, Item } => {
+            let Right = Parent.Right - Padding;
+            let Left = Parent.Left + Padding - Width;
+            let X = if Right + Width <= Window.Right || Parent.Left - Window.Left < Window.Right - Parent.Right {
+                Right
+            } else {
+                Left
+            };
+            (X, Item.Top - Padding, Item.Bottom + Padding)
+        }
+    };
+    let Y = if Below + Height <= Window.Bottom { Below } else { Above - Height };
+    let Left = X.min(Window.Right - Width).max(Window.Left);
+    let Top = Y.min(Window.Bottom - Height).max(Window.Top);
+    Selection.Panel = Rect::New(Left, Top, Width, Height);
+    if let Some(Index) = Opened.or(Selection.Index).filter(|_| Selection.Maximum() > 0.0) {
+        let RowTop = Entries.iter().take(Index).map(MenuEntry::Height).sum::<f32>();
+        let View = Selection.Viewport().Height();
+        Selection.Offset = Selection.Offset.max(RowTop + RowHeight - View).min(RowTop);
+    }
+    Selection.Offset = Selection.Offset.clamp(0.0, Selection.Maximum());
+}
+
+fn DrawPanel(App: &mut App, Entries: &[MenuEntry], Level: u8, Selection: &mut MenuSelection, Opened: Option<usize>, Reveal: f32) -> windows::core::Result<Option<Rect>> {
     let Colors = App.Theme.Colors.clone();
     let Radius = App.Theme.Sizes.Radius + 2.0;
-    let (Width, Height) = PanelSize(App, Entries);
-    let Left = X.min(App.Width - Width - 6.0).max(4.0);
-    let Top = if Y + Height > App.Height - 4.0 { (Y - Height).max(4.0).min(App.Height - Height - 4.0).max(4.0) } else { Y };
-    let Panel = Rect::New(Left, Top, Width, Height.min(App.Height - 8.0));
-    App.Draw.FillRounded(Panel.Inset(-5.0, -5.0), Radius + 5.0, Colors.Scrim.WithAlpha(0.10));
-    App.Draw.FillRounded(Panel.Inset(-2.0, -2.0), Radius + 2.0, Colors.Scrim.WithAlpha(0.16));
-    App.Draw.FillRounded(Panel, Radius, Colors.Raised);
-    App.Draw.StrokeRounded(Panel, Radius, Colors.BorderStrong, 1.0);
+    let Panel = Selection.Panel;
+    let mut View = Selection.Viewport();
+    let Track = Selection.Track();
+    if Selection.WorkArea.is_some() && Selection.Window.is_none() {
+        Selection.Window = Some(Popup::Surface::New(App, false)?);
+    }
+    let Draw = match &mut Selection.Window {
+        Some(Window) => {
+            let Draw = Window.Begin(App, Panel, Radius)?;
+            Draw.StrokeRounded(Panel.Inset(0.5, 0.5), Radius, Colors.BorderStrong, 1.0);
+            Draw
+        }
+        None => {
+            App.Draw.FillRounded(Panel.Inset(-5.0, -5.0), Radius + 5.0, Colors.Scrim.WithAlpha(0.10));
+            App.Draw.FillRounded(Panel.Inset(-2.0, -2.0), Radius + 2.0, Colors.Scrim.WithAlpha(0.16));
+            App.Draw.FillRounded(Panel, Radius, Colors.Raised);
+            App.Draw.StrokeRounded(Panel, Radius, Colors.BorderStrong, 1.0);
+            &mut App.Draw
+        }
+    };
     App.Hits.Push(Panel, Hit::Overlay);
-    let mut Rows = Vec::with_capacity(Entries.len());
-    let mut RowTop = Panel.Top + 4.0;
-    App.Draw.PushClip(Panel);
+    if let Some(Track) = Track {
+        let Active = Track.Contains(App.Pointer.X, App.Pointer.Y) || matches!(App.Pointer.Drag, DragState::MenuThumb { Level: Dragged, .. } if Dragged == Level as usize);
+        DrawScrollbar(Draw, &App.Theme, Track, Selection.Offset, Selection.Content, View.Height(), Active);
+        View.Right = Track.Left;
+    }
+    let mut OpenRow = None;
+    let mut RowTop = View.Top - Selection.Offset;
+    Draw.PushClip(View);
     for (Index, Entry) in Entries.iter().enumerate() {
-        if Entry.IsSeparator() {
-            App.Draw.HorizontalLine(Panel.Left + 10.0, Panel.Right - 10.0, RowTop + SeparatorHeight / 2.0, Colors.Border);
-            Rows.push(Rect::New(Panel.Left, RowTop, Panel.Width(), SeparatorHeight));
-            RowTop += SeparatorHeight;
+        if RowTop >= View.Bottom {
+            break;
+        }
+        let Row = Rect::New(View.Left, RowTop, View.Width(), Entry.Height());
+        RowTop = Row.Bottom;
+        if Row.Bottom <= View.Top {
             continue;
         }
-        let Row = Rect::New(Panel.Left + 4.0, RowTop, Panel.Width() - 8.0, RowHeight);
-        Rows.push(Row);
-        RowTop += RowHeight;
+        if Entry.IsSeparator() {
+            Draw.HorizontalLine(Row.Left + 6.0, Row.Right - 6.0, Row.Top + SeparatorHeight / 2.0, Colors.Border);
+            continue;
+        }
+        if Opened == Some(Index) {
+            OpenRow = Some(Row);
+        }
         let Target = Hit::MenuRow { Level, Index: Index as u16 };
-        let Active = Entry.Enabled && (App.Pointer.Hover == Target || Highlight == Some(Index) || Opened == Some(Index));
+        let Active = Entry.Enabled && (App.Pointer.Hover == Target || Selection.Index == Some(Index) || Opened == Some(Index));
         if Active {
-            App.Draw.FillRounded(Row, App.Theme.Sizes.Radius, if Entry.Danger { Colors.Danger.WithAlpha(0.18) } else { Colors.Selection });
+            Draw.FillRounded(Row, App.Theme.Sizes.Radius, if Entry.Danger { Colors.Danger.WithAlpha(0.18) } else { Colors.Selection });
         }
         let Base = if !Entry.Enabled {
             Colors.TextFaint.WithAlpha(0.6)
@@ -617,31 +759,60 @@ fn DrawPanel(App: &mut App, Entries: &[MenuEntry], X: f32, Y: f32, Level: u8, Hi
         };
         let IconArea = Rect::New(Row.Left + 6.0, Row.Top, 20.0, Row.Height());
         match Entry.Checked {
-            Some(true) => App.Draw.Glyph(GlyphCheck, Style::IconSmall, IconArea, Colors.Accent),
+            Some(true) => Draw.Glyph(GlyphCheck, Style::IconSmall, IconArea, Colors.Accent),
             Some(false) => {}
             None if Entry.Image.is_some() => {
-                if let Some(Bitmap) = Entry.Image.as_ref().and_then(|Image| Image.Bitmap(&App.Draw)) {
+                if let Some(Bitmap) = Entry.Image.as_ref().and_then(|Image| Image.Bitmap(Draw)) {
                     let Size = 16.0;
                     let Area = Rect::New(IconArea.Left + 2.0, IconArea.Top + (IconArea.Height() - Size) / 2.0, Size, Size);
-                    App.Draw.Bitmap(&Bitmap, Area, if Entry.Enabled { 1.0 } else { 0.45 });
+                    Draw.Bitmap(&Bitmap, Area, if Entry.Enabled { 1.0 } else { 0.45 });
                 }
             }
-            None if Entry.Glyph != 0 => App.Draw.Glyph(Entry.Glyph, Style::IconSmall, IconArea, if Entry.Enabled { Colors.TextMuted } else { Base }),
+            None if Entry.Glyph != 0 => Draw.Glyph(Entry.Glyph, Style::IconSmall, IconArea, if Entry.Enabled { Colors.TextMuted } else { Base }),
             None => {}
         }
-        App.Draw.Label(&Entry.Label, Style::Body, Rect { Left: Row.Left + 32.0, Right: Row.Right - 12.0, ..Row }, Base, Align::Left);
+        let mut Label = Rect { Left: Row.Left + 32.0, Right: Row.Right - 12.0, ..Row };
         if !Entry.Children.is_empty() {
-            App.Draw.Glyph(GlyphChevron, Style::IconSmall, Rect::New(Row.Right - 22.0, Row.Top, 16.0, Row.Height()), Colors.TextMuted);
+            Label.Right = Row.Right - 26.0;
+            Draw.Glyph(GlyphChevron, Style::IconSmall, Rect::New(Row.Right - 22.0, Row.Top, 16.0, Row.Height()), Colors.TextMuted);
         } else if !Entry.Shortcut.is_empty() {
-            App.Draw.Label(&Entry.Shortcut, Style::Small, Rect { Right: Row.Right - 10.0, ..Row }, Colors.TextFaint, Align::Right);
+            if Selection.Width > Row.Width() + 2.0 * Padding {
+                Label.Right -= Draw.MeasureString(&Entry.Shortcut, Style::Small) + 12.0;
+            }
+            if Label.Width() >= 48.0 {
+                Draw.Label(&Entry.Shortcut, Style::Small, Rect { Right: Row.Right - 10.0, ..Row }, Colors.TextFaint, Align::Right);
+            } else {
+                Label.Right = Row.Right - 12.0;
+            }
         }
-        App.Hits.Push(Rect { Bottom: Row.Bottom.min(Panel.Bottom), ..Row }, Target);
+        Draw.Label(&Entry.Label, Style::Body, Label, Base, Align::Left);
+        App.Hits.Push(Rect { Top: Row.Top.max(View.Top), Bottom: Row.Bottom.min(View.Bottom), ..Row }, Target);
     }
-    App.Draw.PopClip();
-    (Panel, Rows)
+    Draw.PopClip();
+    if Reveal < 1.0 {
+        Draw.FillRounded(Panel, Radius, Colors.Raised.WithAlpha((1.0 - Reveal) * 0.92));
+    }
+    if let Some(Window) = &mut Selection.Window {
+        Window.Present()?;
+    }
+    Ok(OpenRow)
 }
 
-pub fn DrawMenu(App: &mut App) {
+fn DrawPanels(App: &mut App, State: &mut MenuState, Reveal: f32) -> windows::core::Result<()> {
+    let mut Entries = State.Entries.as_slice();
+    let mut Anchor = Anchor::Point { X: State.X, Y: State.Y };
+    for (Level, Selection) in State.Selected.iter_mut().enumerate() {
+        let Opened = State.Open.get(Level).copied();
+        PlacePanel(App, Entries, Anchor, Selection, Opened);
+        let Some(Item) = DrawPanel(App, Entries, Level as u8, Selection, Opened, Reveal)? else { break };
+        let Some(Entry) = Opened.and_then(|Index| Entries.get(Index)) else { break };
+        Anchor = Anchor::Row { Parent: Selection.Panel, Item };
+        Entries = &Entry.Children;
+    }
+    Ok(())
+}
+
+pub fn DrawMenu(App: &mut App, Reveal: f32) {
     if let Hit::MenuRow { Level, Index } = App.Pointer.Hover {
         let (Level, Index) = (Level as usize, Index as usize);
         if let Some(Overlay::Menu(State)) = &mut App.Overlay {
@@ -653,17 +824,18 @@ pub fn DrawMenu(App: &mut App) {
             }
         }
     }
-    let Overlay = App.Overlay.take();
-    if let Some(Overlay::Menu(State)) = &Overlay {
-        let (mut Panel, mut Rows) = DrawPanel(App, &State.Entries, State.X, State.Y, 0, State.Selected.first().copied().flatten(), State.Open.first().copied());
-        for (Depth, &Index) in State.Open.iter().enumerate() {
-            let Some(Row) = Rows.get(Index).copied() else { break };
-            let Level = Depth + 1;
-            let Children = State.Level(Level);
-            let (ChildWidth, _) = PanelSize(App, Children);
-            let ChildX = if Panel.Right + ChildWidth - 4.0 < App.Width { Panel.Right - 4.0 } else { (Panel.Left - ChildWidth + 4.0).max(4.0) };
-            let Highlight = State.Selected.get(Level).copied().flatten();
-            (Panel, Rows) = DrawPanel(App, Children, ChildX, Row.Top - 4.0, Level as u8, Highlight, State.Open.get(Level).copied());
+    let mut Overlay = App.Overlay.take();
+    if let Some(Overlay::Menu(State)) = &mut Overlay {
+        let Start = App.Hits.Items.len();
+        if let Err(Error) = DrawPanels(App, State, Reveal) {
+            App.Hits.Items.truncate(Start);
+            for Selection in &mut State.Selected {
+                Selection.Tip = None;
+                Selection.Window = None;
+                Selection.WorkArea = None;
+            }
+            App.Fail("The menu will open inside Flux", &Error.message());
+            let _ = DrawPanels(App, State, Reveal);
         }
     }
     App.Overlay = Overlay;
@@ -694,6 +866,7 @@ pub fn Activate(App: &mut App, Level: u8, Index: usize) {
     }
     let Some(Action) = Entry.Action else { return };
     let Some(Overlay::Menu(State)) = App.Overlay.take() else { return };
+    drop(State.Selected);
     App.Focus = Focus::List;
     App.OnMenuAction(State.Purpose, Action);
 }
@@ -701,7 +874,8 @@ pub fn Activate(App: &mut App, Level: u8, Index: usize) {
 pub fn MenuKey(App: &mut App, Key: u16) -> bool {
     let Some(Overlay::Menu(State)) = &mut App.Overlay else { return false };
     let Depth = State.Open.len();
-    let Current = State.Selected.get(Depth).copied().flatten();
+    let Current = State.Selected.get(Depth).and_then(|Selection| Selection.Index);
+    App.Pointer.Hover = Hit::Nothing;
     match Key {
         Key if Key == VK_ESCAPE.0 => {
             if Depth > 0 {
@@ -710,10 +884,10 @@ pub fn MenuKey(App: &mut App, Key: u16) -> bool {
                 App.CloseOverlay();
             }
         }
-        Key if Key == VK_DOWN.0 || Key == VK_UP.0 => {
-            let Next = Step(State.Level(Depth), Current, Key == VK_DOWN.0);
-            State.Selected.resize(Depth + 1, None);
-            State.Selected[Depth] = Next;
+        Key if [VK_DOWN.0, VK_UP.0, VK_HOME.0, VK_END.0].contains(&Key) => {
+            let From = if Key == VK_HOME.0 || Key == VK_END.0 { None } else { Current };
+            let Next = Step(State.Level(Depth), From, Key == VK_DOWN.0 || Key == VK_HOME.0);
+            State.Selected[Depth].Index = Next;
         }
         Key if Key == VK_RIGHT.0 => {
             if let Some(Index) = Current.filter(|&Index| State.Level(Depth).get(Index).is_some_and(|Entry| !Entry.Children.is_empty() && Entry.Enabled)) {

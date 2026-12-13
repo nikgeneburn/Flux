@@ -1,4 +1,5 @@
 pub mod Extensions;
+pub mod Popup;
 
 use super::Shell::{OwnedPidl, ParsePidl};
 use std::cell::RefCell;
