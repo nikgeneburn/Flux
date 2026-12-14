@@ -1,3 +1,6 @@
+mod History;
+
+use History::SearchHistory;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -312,6 +315,7 @@ pub struct Settings {
     pub ThumbnailSize: f32,
     pub ThumbnailCacheMegabytes: u32,
     pub RestoreSession: bool,
+    pub SearchHistory: SearchHistory,
     pub FolderSizes: bool,
     pub ShellActionsInline: bool,
     pub ReuseWindow: bool,
@@ -353,6 +357,7 @@ impl Default for Settings {
             ThumbnailSize: 160.0,
             ThumbnailCacheMegabytes: 96,
             RestoreSession: true,
+            SearchHistory: SearchHistory::default(),
             FolderSizes: true,
             ShellActionsInline: true,
             ReuseWindow: true,
@@ -428,6 +433,7 @@ impl Settings {
         Output.ThumbnailSize = Data.Number(SettingsGroup, "ThumbnailSize", Output.ThumbnailSize).clamp(64.0, 320.0);
         Output.ThumbnailCacheMegabytes = Data.Number(SettingsGroup, "ThumbnailCacheMegabytes", Output.ThumbnailCacheMegabytes as f32).clamp(8.0, 2048.0) as u32;
         Output.RestoreSession = Data.Bool(SettingsGroup, "RestoreSession", Output.RestoreSession);
+        Output.SearchHistory = SearchHistory::Load(&Data);
         Output.FolderSizes = Data.Bool(SettingsGroup, "FolderSizes", Output.FolderSizes);
         Output.ShellActionsInline = Data.Bool(SettingsGroup, "ShellActionsInline", Output.ShellActionsInline);
         Output.ReuseWindow = Data.Bool(SettingsGroup, "ReuseWindow", Output.ReuseWindow);
@@ -445,8 +451,18 @@ impl Settings {
         Output
     }
 
-    pub fn Save(&self, Item: &Path) -> io::Result<()> {
-        let mut Data = Ini::Load(Item).unwrap_or_default();
+    pub fn Reload(&mut self, Item: &Path) {
+        let mut Updated = Self::Load(Item);
+        self.SearchHistory.ApplyPending(&mut Updated.SearchHistory);
+        *self = Updated;
+    }
+
+    pub fn Save(&mut self, Item: &Path) -> io::Result<()> {
+        let mut Data = match fs::read_to_string(Item) {
+            Ok(Text) => Ini::Parse(&Text),
+            Err(Error) if Error.kind() == io::ErrorKind::NotFound => Ini::default(),
+            Err(Error) => return Err(Error),
+        };
         let Flag = |Value: bool| if Value { "true" } else { "false" };
         Data.Set(SettingsGroup, "Theme", &self.Theme);
         Data.Set(
@@ -490,6 +506,11 @@ impl Settings {
         Data.Set(SettingsGroup, "AutoUpdate", Flag(self.AutoUpdate));
         Data.Set(SettingsGroup, "SkippedVersion", &self.SkippedVersion);
         Data.Set(SettingsGroup, "LastUpdateCheck", &self.LastUpdateCheck.to_string());
-        Data.Save(Item)
+        let History = self.SearchHistory.Update(&mut Data);
+        Data.Save(Item)?;
+        if let Some(History) = History {
+            self.SearchHistory = History;
+        }
+        Ok(())
     }
 }

@@ -24,6 +24,7 @@ Normal and administrator windows under the same Windows account use the same `Se
 
 - INI format, UTF-8, `Key=Value`, section and key names case-insensitive.
 - Saving Settings.ini loads the existing file first and updates only the keys Flux owns, so keys from newer versions or written by hand survive.
+- The optional `[SearchHistory]` section in `Settings.ini` stores recent queries in `Item0` through `Item19`, newest first. Empty entries are ignored. Each query is limited to 512 UTF-16 code units in the history.
 - Values that fail to parse fall back to the default for that key only; the rest of the file still applies.
 - Boolean values are `true`/`false`. Numbers are plain decimal. Paths are absolute Windows paths.
 - Command identifiers used in Keybindings.ini (`View.ToggleAnimations`, `App.OpenSettings`, ...) are permanent. A command that is replaced keeps its identifier as an alias that runs the replacement.

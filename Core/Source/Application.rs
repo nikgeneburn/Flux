@@ -86,6 +86,7 @@ pub enum DragState {
     TabMove { Pane: usize, Index: usize, StartX: f32, Moved: bool },
     Thumb { Pane: usize, Grab: f32 },
     Text { Target: Hit },
+    Search { Target: Hit },
 }
 
 pub enum Deferred {
@@ -135,6 +136,7 @@ pub struct App {
     pub Panes: Vec<Pane>,
     pub ActivePane: usize,
     pub Focus: Focus,
+    pub Suggestions: crate::Control::Panes::Search::Suggestions,
     pub Rename: Option<RenameState>,
     pub Overlay: Option<Overlay>,
     pub Pointer: PointerState,
@@ -400,6 +402,7 @@ impl App {
             Panes: vec![NewPane(), NewPane()],
             ActivePane: Session.ActivePane.min(1),
             Focus: Focus::List,
+            Suggestions: Default::default(),
             Rename: None,
             Overlay: None,
             Pointer: PointerState { X: -1.0, Y: -1.0, Hover: Hit::Nothing, Drag: DragState::Idle, Tracking: false },
@@ -666,6 +669,9 @@ impl App {
             }
             WM_ACTIVATE => {
                 self.Active = (WParameter.0 & 0xFFFF) != 0;
+                if !self.Active {
+                    self.Suggestions.Close();
+                }
                 if !self.Active && self.Bench.is_none() && self.Operations.is_empty()
                     && (self.Session.ActivePane != self.ActivePane || (0..2).any(|Pane| {
                         self.Session.ActiveTabs[Pane] != self.Panes[Pane].Active

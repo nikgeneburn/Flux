@@ -182,7 +182,7 @@ impl App {
                 self.OpenTab(Pane, Location::Directory(Folder));
             }
             Command::ReloadConfiguration => {
-                self.Settings = crate::Services::Config::Settings::Load(&self.Paths.SettingsFile());
+                self.Settings.Reload(&self.Paths.SettingsFile());
                 self.Keys = crate::Control::Commands::Keymap::Load(&self.Paths.KeybindingsFile());
                 self.Media.SetBudget(self.Settings.ThumbnailCacheMegabytes);
                 self.ReloadTheme();

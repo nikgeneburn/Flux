@@ -106,6 +106,14 @@ To give folders back to File Explorer, turn off **Settings → Windows integrati
 
 All bindings live in `%APPDATA%\Flux\Keybindings.ini`. Reload with Ctrl+Shift+R.
 
+## Search suggestions
+
+Press Ctrl+F or F3 to see recent searches in an empty filter. Type to narrow the list and see matching files and folders in the current view. Use the arrow keys to highlight a suggestion. Tab fills in the text for editing, and Esc closes the list.
+
+Enter runs a recursive search when no suggestion is highlighted. Click a suggestion or highlight it and press Enter to repeat a search in the current folder or select a matching item without opening it.
+
+Flux remembers the last 20 distinct searches in your profile. Choose **Clear history** in the empty filter to remove them.
+
 ## Command line
 
 ```

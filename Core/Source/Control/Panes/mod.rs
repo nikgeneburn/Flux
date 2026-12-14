@@ -1,3 +1,5 @@
+pub mod Search;
+
 use crate::FileSystem::Enumerate::OwnedEntry;
 use crate::FileSystem::Search::Query;
 use crate::FileSystem::Sorting::{self, SortKey, SortSpec};

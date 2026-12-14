@@ -114,6 +114,9 @@ pub enum Hit {
     Address { Pane: u8 },
     Filter { Pane: u8 },
     FilterClear { Pane: u8 },
+    SearchPanel,
+    SearchSuggestion(crate::Control::Panes::Search::Suggestion),
+    ClearSearchHistory,
     Header { Pane: u8, Column: u8 },
     HeaderResize { Pane: u8, Column: u8 },
     List { Pane: u8 },
@@ -172,6 +175,10 @@ impl HitList {
 }
 
 impl Hit {
+    pub fn InSearchPanel(self) -> bool {
+        matches!(self, Hit::SearchPanel | Hit::SearchSuggestion(_) | Hit::ClearSearchHistory)
+    }
+
     pub fn Cursor(self) -> CursorShape {
         match self {
             Hit::Address { .. } | Hit::Filter { .. } | Hit::PaletteInput | Hit::PromptInput => CursorShape::Text,

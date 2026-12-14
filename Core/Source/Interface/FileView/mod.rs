@@ -393,7 +393,9 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
     }
     let Focused = App.Focus == Focus::List && App.ActivePane == Pane && App.Active;
     let SelectionColor = if Focused || App.Focus == Focus::Rename { Colors.Selection } else { Colors.SelectionInactive };
-    let Hovered = if matches!(App.Pointer.Drag, DragState::Idle) && Shape.Content.Contains(App.Pointer.X, App.Pointer.Y) && App.Overlay.is_none() {
+    let Hovered = if matches!(App.Pointer.Drag, DragState::Idle) && Shape.Content.Contains(App.Pointer.X, App.Pointer.Y)
+        && App.Overlay.is_none() && !App.Pointer.Hover.InSearchPanel()
+    {
         HitItem(App, Pane, App.Pointer.X, App.Pointer.Y)
     } else {
         None

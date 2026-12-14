@@ -392,9 +392,9 @@ impl App {
         });
     }
 
-    pub fn ApplyFilter(&mut self, Pane: usize) {
+    pub fn ApplyFilter(&mut self, Pane: usize, Suggest: bool) {
         let Visible = self.Visibility();
-        let Tab = self.TabMut(Pane);
+        let Tab = self.Panes[Pane].CurrentMut();
         let Text = Tab.Filter.Value();
         Tab.FilterQuery = if Text.trim().is_empty() { None } else { Some(Query::Parse(&Text)) };
         Tab.RebuildOrder(&Visible);
@@ -404,6 +404,11 @@ impl App {
                 Tab.Cursor = Some(First);
                 Tab.Anchor = Some(First);
             }
+        }
+        if Suggest {
+            self.Suggestions.Update(Tab, &Text, self.Settings.SearchHistory.Items());
+        } else {
+            self.Suggestions.Close();
         }
         self.Invalidate();
     }
@@ -421,6 +426,7 @@ impl App {
                 return;
             }
         };
+        self.Settings.SearchHistory.Record(&Text);
         self.Navigate(Pane, Location::Search { Root, Query: Text.trim().to_string() });
         self.Focus = Focus::List;
     }
@@ -710,6 +716,7 @@ impl App {
             Command::FocusFilter => {
                 self.Focus = Focus::Filter;
                 self.TabMut(Pane).Filter.SelectAll();
+                self.ShowSearchSuggestions();
             }
             Command::GoTo => self.OpenPalette(PaletteMode::GoTo),
             Command::Palette => self.OpenPalette(PaletteMode::Commands),

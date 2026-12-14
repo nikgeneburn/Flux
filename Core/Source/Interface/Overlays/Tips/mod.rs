@@ -35,7 +35,7 @@ pub fn ForCommand(Item: Command) -> &'static str {
         Command::Up => "Go to the folder that contains this one.",
         Command::Refresh => "Read this folder from disk again. Flux also refreshes on its own when files change.",
         Command::FocusAddress => "Type a path, or a location such as shell:Downloads, into the address bar.",
-        Command::FocusFilter => "Show only items whose names match what you type. Press Enter to also search every subfolder.",
+        Command::FocusFilter => "Type to filter items or pick a recent search. Press Tab to complete a suggestion or Enter to search subfolders.",
         Command::GoTo => "Jump to a folder by typing part of its name. Searches favorites, recent folders, Windows folders such as Downloads, and the folders here. A typed path works too.",
         Command::Palette => "Search every Flux command and folder by name. Each result shows its keyboard shortcut.",
         Command::ViewMenu => "Layout, panels, theme, density and other view options.",
