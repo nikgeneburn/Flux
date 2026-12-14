@@ -146,6 +146,7 @@ pub struct App {
     pub Theme: Theme,
     pub Keys: Keymap,
     pub Session: Session,
+    pub MonitorDpi: u32,
     pub Draw: Renderer,
     pub Media: Media,
     pub Hits: HitList,
@@ -208,7 +209,7 @@ pub fn WithApp<R>(Work: impl FnOnce(&mut App) -> R) -> Option<R> {
 pub fn CaptionTest(Window: HWND, X: i32, Y: i32) -> u32 {
     let _ = Window;
     WithApp(|App| {
-        let Scale = App.Draw.Dpi / 96.0;
+        let Scale = App.Scale();
         match App.Hits.Find(X as f32 / Scale, Y as f32 / Scale).0 {
             Hit::Caption => HTCAPTION,
             _ => HTCLIENT,
@@ -367,7 +368,7 @@ pub fn Run(Arguments: &[String], Paths: AppPaths, Settings: Settings, Launch: Op
     if !Benchmarking && !Platform::Integration::Elevated() {
         WithApp(|App| App.StartUpdates());
     }
-    let Code = Platform::RunMessageLoop();
+    let Code = Platform::RunMessageLoop(Window, |Key| WithApp(|App| App.HandleScaleShortcut(Key)).unwrap_or(false));
     Platform::Browser::Unregister();
     let Exit = WithApp(|App| App.Bench.as_ref().map(|Bench| Bench.ExitCode)).flatten();
     let Relaunch = WithApp(|App| App.Relaunch.take()).flatten();
@@ -385,9 +386,10 @@ pub fn Run(Arguments: &[String], Paths: AppPaths, Settings: Settings, Launch: Op
 impl App {
     fn New(Window: HWND, Paths: AppPaths, Settings: Settings, Session: Session, Arguments: &[String]) -> Result<App, String> {
         let Look = Theme::Load(&Settings.Theme, Settings.Density, &Paths.ThemesDirectory());
-        let Dpi = Platform::WindowDpi(Window) as f32;
-        let mut Draw = Renderer::New(Window, Dpi, &Settings.FontFamily, &Look.Sizes).map_err(|Error| format!("Direct2D initialization failed: {}", Error.message()))?;
+        let MonitorDpi = Platform::WindowDpi(Window);
         let (PixelWidth, PixelHeight) = Platform::ClientSize(Window);
+        let Dpi = Self::InterfaceDpi(MonitorDpi, PixelWidth, PixelHeight, Settings.InterfaceScale);
+        let mut Draw = Renderer::New(Window, Dpi, &Settings.FontFamily, &Look.Sizes).map_err(|Error| format!("Direct2D initialization failed: {}", Error.message()))?;
         Draw.Resize(PixelWidth, PixelHeight);
         let (Sink, Queue) = crate::Services::Workers::CreateEventChannel(Window);
         let Keys = Keymap::Load(&Paths.KeybindingsFile());
@@ -405,6 +407,7 @@ impl App {
         Ok(App {
             Window,
             Keys,
+            MonitorDpi,
             Draw,
             Media,
             Hits: HitList::default(),
@@ -577,8 +580,7 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_DPICHANGED => {
-                let Dpi = (WParameter.0 & 0xFFFF) as f32;
-                self.Draw.SetDpi(Dpi);
+                self.MonitorDpi = (WParameter.0 & 0xFFFF) as u32;
                 let Suggested = unsafe { &*(LParameter.0 as *const RECT) };
                 unsafe {
                     let _ = SetWindowPos(
@@ -591,6 +593,7 @@ impl App {
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
+                self.SyncSize();
                 self.Invalidate();
                 Some(LRESULT(0))
             }
@@ -786,6 +789,7 @@ impl App {
         if self.Draw.PixelSize() != (Width, Height) {
             self.Draw.Resize(Width, Height);
         }
+        self.UpdateInterfaceScale(Width, Height);
         let Scale = self.Scale();
         self.Width = Width as f32 / Scale;
         self.Height = Height as f32 / Scale;
