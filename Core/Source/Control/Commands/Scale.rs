@@ -1,8 +1,7 @@
-use super::{Chord, Command};
+use super::Command;
 use crate::Application::{App, DragState};
 use crate::Interface::Hit;
 use crate::Interface::Overlays::Overlay;
-use crate::Platform::Modifiers;
 use crate::Services::Config::{MaximumInterfaceScale, MinimumInterfaceScale};
 
 const Step: u16 = 10;
@@ -35,16 +34,6 @@ impl App {
             Menu.X *= Ratio;
             Menu.Y *= Ratio;
         }
-    }
-
-    pub fn HandleScaleShortcut(&mut self, Key: u16) -> bool {
-        let (Control, Shift, Alt) = Modifiers();
-        let Some(Item) = self.Keys.Resolve(Chord { Key, Control, Shift, Alt }) else { return false };
-        if !matches!(Item, Command::IncreaseScale | Command::DecreaseScale | Command::ResetScale) {
-            return false;
-        }
-        self.Execute(Item);
-        true
     }
 
     pub fn ChangeInterfaceScale(&mut self, Item: Command) {

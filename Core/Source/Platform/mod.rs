@@ -325,16 +325,13 @@ unsafe extern "system" fn WindowProcedure(Window: HWND, Message: u32, WParameter
     }
 }
 
-pub fn RunMessageLoop(Window: HWND, HandleSystemKey: impl Fn(u16) -> bool) -> i32 {
+pub fn RunMessageLoop() -> i32 {
     let mut Message = MSG::default();
     unsafe {
         loop {
             let Result = GetMessageW(&mut Message, None, 0, 0);
             if Result.0 <= 0 {
                 break;
-            }
-            if Message.hwnd == Window && Message.message == WM_SYSKEYDOWN && HandleSystemKey(Message.wParam.0 as u16) {
-                continue;
             }
             let _ = TranslateMessage(&Message);
             DispatchMessageW(&Message);

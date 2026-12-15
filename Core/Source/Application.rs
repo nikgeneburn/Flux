@@ -145,6 +145,7 @@ pub struct App {
     pub Settings: Settings,
     pub Theme: Theme,
     pub Keys: Keymap,
+    pub ShortcutScanCode: Option<u16>,
     pub Session: Session,
     pub MonitorDpi: u32,
     pub Draw: Renderer,
@@ -368,7 +369,7 @@ pub fn Run(Arguments: &[String], Paths: AppPaths, Settings: Settings, Launch: Op
     if !Benchmarking && !Platform::Integration::Elevated() {
         WithApp(|App| App.StartUpdates());
     }
-    let Code = Platform::RunMessageLoop(Window, |Key| WithApp(|App| App.HandleScaleShortcut(Key)).unwrap_or(false));
+    let Code = Platform::RunMessageLoop();
     Platform::Browser::Unregister();
     let Exit = WithApp(|App| App.Bench.as_ref().map(|Bench| Bench.ExitCode)).flatten();
     let Relaunch = WithApp(|App| App.Relaunch.take()).flatten();
@@ -407,6 +408,7 @@ impl App {
         Ok(App {
             Window,
             Keys,
+            ShortcutScanCode: None,
             MonitorDpi,
             Draw,
             Media,
@@ -566,6 +568,7 @@ impl App {
         let Scale = self.Scale();
         let PointX = ((LParameter.0 & 0xFFFF) as i16) as f32 / Scale;
         let PointY = (((LParameter.0 >> 16) & 0xFFFF) as i16) as f32 / Scale;
+        let ScanCode = || ((LParameter.0 >> 16) & 0x1FF) as u16;
         if matches!(Message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_KEYDOWN | WM_SYSKEYDOWN | WM_KILLFOCUS) {
             self.HideTip();
         }
@@ -685,9 +688,14 @@ impl App {
                 None
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
-                let Handled = self.OnKeyDown(WParameter.0 as u16, Message == WM_SYSKEYDOWN);
+                let Handled = self.OnKeyDown(WParameter.0 as u16, ScanCode());
                 if Handled { Some(LRESULT(0)) } else { None }
             }
+            WM_KEYUP | WM_SYSKEYUP | WM_KILLFOCUS => {
+                self.ShortcutScanCode = None;
+                None
+            }
+            WM_CHAR | WM_SYSCHAR if self.ShortcutScanCode == Some(ScanCode()) => Some(LRESULT(0)),
             WM_CHAR => {
                 self.OnChar(WParameter.0 as u16);
                 Some(LRESULT(0))
