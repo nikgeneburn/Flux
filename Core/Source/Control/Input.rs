@@ -46,8 +46,15 @@ fn IsButtonHit(Target: Hit) -> bool {
 }
 
 impl App {
-    pub fn OnKeyDown(&mut self, Key: u16, System: bool) -> bool {
+    pub fn OnKeyDown(&mut self, Key: u16, ScanCode: u16) -> bool {
         let (Control, Shift, Alt) = Modifiers();
+        let Binding = self.Keys.Resolve(Chord { Key, Control, Shift, Alt });
+        self.ShortcutScanCode = None;
+        if let Some(Item @ (Command::IncreaseScale | Command::DecreaseScale | Command::ResetScale)) = Binding {
+            self.ShortcutScanCode = Some(ScanCode);
+            self.Execute(Item);
+            return true;
+        }
         let Pane = self.ActivePane;
         match self.Focus {
             Focus::Overlay if self.Overlay.is_some() => {
@@ -117,8 +124,7 @@ impl App {
             self.Invalidate();
             return true;
         }
-        let Pressed = Chord { Key, Control, Shift, Alt };
-        if let Some(Item) = self.Keys.Resolve(Pressed) {
+        if let Some(Item) = Binding {
             if Item == Command::SwitchPane && !self.Settings.DualPane {
                 return false;
             }
@@ -136,7 +142,6 @@ impl App {
             self.RefreshInspector();
             return true;
         }
-        let _ = System;
         false
     }
 

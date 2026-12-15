@@ -287,10 +287,14 @@ pub struct ColumnSetting {
     pub Visible: bool,
 }
 
+pub const MinimumInterfaceScale: u16 = 70;
+pub const MaximumInterfaceScale: u16 = 200;
+
 #[derive(Clone)]
 pub struct Settings {
     pub Theme: String,
     pub Density: Density,
+    pub InterfaceScale: u16,
     pub FontFamily: String,
     pub ShowHidden: bool,
     pub ShowSystem: bool,
@@ -329,6 +333,7 @@ impl Default for Settings {
         Settings {
             Theme: "Dark".to_string(),
             Density: Density::Normal,
+            InterfaceScale: 100,
             FontFamily: "Segoe UI".to_string(),
             ShowHidden: false,
             ShowSystem: false,
@@ -381,6 +386,10 @@ impl Settings {
             "Comfortable" => Density::Comfortable,
             _ => Density::Normal,
         };
+        Output.InterfaceScale = Data.Get(SettingsGroup, "InterfaceScale")
+            .and_then(|Value| Value.parse().ok())
+            .filter(|Value| (MinimumInterfaceScale..=MaximumInterfaceScale).contains(Value))
+            .unwrap_or(Output.InterfaceScale);
         if let Some(Value) = Data.Get(SettingsGroup, "FontFamily").filter(|Value| !Value.is_empty()) {
             Output.FontFamily = Value.to_string();
         }
@@ -458,6 +467,7 @@ impl Settings {
                 Density::Comfortable => "Comfortable",
             },
         );
+        Data.Set(SettingsGroup, "InterfaceScale", &self.InterfaceScale.to_string());
         Data.Set(SettingsGroup, "FontFamily", &self.FontFamily);
         Data.Set(SettingsGroup, "ShowHidden", Flag(self.ShowHidden));
         Data.Set(SettingsGroup, "ShowSystem", Flag(self.ShowSystem));

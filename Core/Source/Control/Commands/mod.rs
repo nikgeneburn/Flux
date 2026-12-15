@@ -1,3 +1,5 @@
+mod Scale;
+
 use crate::Services::Config::Ini;
 use std::collections::HashMap;
 use std::path::Path;
@@ -43,6 +45,9 @@ pub enum Command {
     SortCreated,
     ZoomIn,
     ZoomOut,
+    IncreaseScale,
+    DecreaseScale,
+    ResetScale,
     Open,
     OpenInNewTab,
     OpenInOtherPane,
@@ -138,6 +143,9 @@ pub const Builtins: &[CommandInfo] = &[
     Info(Command::SortCreated, "Sort.Created", "Sort by Date Created", "Ctrl+Shift+5"),
     Info(Command::ZoomIn, "View.ZoomIn", "Larger Items", "Ctrl+Plus"),
     Info(Command::ZoomOut, "View.ZoomOut", "Smaller Items", "Ctrl+Minus"),
+    Info(Command::IncreaseScale, "View.IncreaseScale", "Increase Interface Scale", "Alt+Plus Alt+Shift+Plus Alt+NumPlus"),
+    Info(Command::DecreaseScale, "View.DecreaseScale", "Decrease Interface Scale", "Alt+Minus Alt+NumMinus"),
+    Info(Command::ResetScale, "View.ResetScale", "Reset Interface Scale", "Alt+0"),
     Info(Command::Open, "File.Open", "Open", "Enter"),
     Info(Command::OpenInNewTab, "File.OpenInNewTab", "Open in New Tab", "Ctrl+Enter"),
     Info(Command::OpenInOtherPane, "File.OpenInOtherPane", "Open in Other Pane", "Shift+Enter"),
@@ -210,6 +218,8 @@ const KeyNames: &[(&str, u16)] = &[
     ("Insert", 0x2D),
     ("Delete", 0x2E),
     ("Apps", 0x5D),
+    ("NumPlus", 0x6B),
+    ("NumMinus", 0x6D),
     ("Plus", 0xBB),
     ("Comma", 0xBC),
     ("Minus", 0xBD),
@@ -303,7 +313,7 @@ impl Keymap {
         }
         let mut Display: HashMap<Command, String> = HashMap::new();
         let mut Sorted: Vec<(&Chord, &Command)> = Bindings.iter().collect();
-        Sorted.sort_by_key(|(Key, _)| (Key.Alt, Key.Shift, Key.Control, Key.Key));
+        Sorted.sort_by_key(|(Key, _)| (Key.Alt, Key.Shift, Key.Control, matches!(Key.Key, 0x6B | 0x6D), Key.Key));
         for (Key, Target) in Sorted {
             Display.entry(*Target).or_insert_with(|| Key.Text());
         }

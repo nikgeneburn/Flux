@@ -95,6 +95,8 @@ To give folders back to File Explorer, turn off **Settings → Windows integrati
 | Dual pane, switch pane | F9, Tab |
 | Copy or move to other pane | F7, F8 |
 | Views: Details, List, Grid, Thumbnails | Ctrl+1 to Ctrl+4 |
+| Increase or decrease the interface scale | Alt+Plus, Alt+Minus |
+| Reset the interface scale | Alt+0 |
 | Rename, new folder | F2, Ctrl+Shift+N |
 | Recycle, delete permanently | Delete, Shift+Delete |
 | Undo, redo | Ctrl+Z, Ctrl+Y |
@@ -105,6 +107,10 @@ To give folders back to File Explorer, turn off **Settings → Windows integrati
 | Performance overlay | F12 |
 
 All bindings live in `%APPDATA%\Flux\Keybindings.ini`. Reload with Ctrl+Shift+R.
+
+Alt with **+** or **−** on the main keyboard or numeric keypad scales the entire Flux interface in 10% steps, from 70% to 200%. Small windows limit how far you can zoom in. Alt+0 restores the Windows display scale. Flux saves the chosen scale when you close the window.
+
+Ctrl+Plus and Ctrl+Minus still change the item size in the active tab.
 
 ## Command line
 

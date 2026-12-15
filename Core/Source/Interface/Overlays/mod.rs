@@ -114,7 +114,10 @@ impl Prompt {
     }
 }
 
-const VisibleRows: usize = 12;
+fn PaletteRows(Height: f32, RowHeight: f32) -> usize {
+    let Room = Height - 64.0 - 54.0 - 16.0;
+    ((Room / (RowHeight + 8.0)) as usize).clamp(1, 12)
+}
 
 impl Palette {
     pub fn New(Mode: PaletteMode) -> Palette {
@@ -211,13 +214,14 @@ impl Palette {
         self.First = 0;
     }
 
-    fn Clamp(&mut self) {
+    fn Clamp(&mut self, VisibleRows: usize) {
         if self.Items.is_empty() {
             self.Selected = 0;
             self.First = 0;
             return;
         }
         self.Selected = self.Selected.min(self.Items.len() - 1);
+        self.First = self.First.min(self.Items.len().saturating_sub(VisibleRows));
         if self.Selected < self.First {
             self.First = self.Selected;
         }
@@ -327,7 +331,8 @@ pub fn OverlayKey(App: &mut App, Key: u16, Control: bool, Shift: bool) -> bool {
     let Window = App.Window;
     match &mut App.Overlay {
         Some(Overlay::Palette(State)) => {
-            let Page = VisibleRows - 1;
+            let VisibleRows = PaletteRows(App.Height, App.Theme.Sizes.RowHeight);
+            let Page = (VisibleRows - 1).max(1);
             match Key {
                 Key if Key == VK_DOWN.0 || (Key == VK_TAB.0 && !Shift) => State.Selected = (State.Selected + 1).min(State.Items.len().saturating_sub(1)),
                 Key if Key == VK_UP.0 || (Key == VK_TAB.0 && Shift) => State.Selected = State.Selected.saturating_sub(1),
@@ -352,7 +357,7 @@ pub fn OverlayKey(App: &mut App, Key: u16, Control: bool, Shift: bool) -> bool {
                     EditOutcome::Unhandled => return Control,
                 },
             }
-            State.Clamp();
+            State.Clamp(VisibleRows);
         }
         Some(Overlay::Prompt(State)) => {
             let Count = State.Buttons.len();
@@ -463,6 +468,7 @@ pub fn DragText(App: &mut App, Target: Hit, X: f32) {
 pub fn OverlayWheel(App: &mut App, Delta: f32) {
     match &mut App.Overlay {
         Some(Overlay::Palette(State)) => {
+            let VisibleRows = PaletteRows(App.Height, App.Theme.Sizes.RowHeight);
             let Steps = (Delta / 120.0 * 3.0) as isize;
             let Maximum = State.Items.len().saturating_sub(VisibleRows);
             State.First = (State.First as isize - Steps).clamp(0, Maximum as isize) as usize;
@@ -483,16 +489,22 @@ fn DrawCompletions(App: &mut App) {
     let Some(Field) = App.Hits.AreaOf(Hit::Address { Pane: Pane as u8 }) else { return };
     let Colors = App.Theme.Colors.clone();
     let RowHeight = App.Theme.Sizes.RowHeight;
-    let Items = App.Panes[Pane].Completions.clone();
-    let Box = Rect::New(Field.Left, Field.Bottom + 2.0, Field.Width(), Items.len() as f32 * RowHeight + 8.0);
+    let Items = &App.Panes[Pane].Completions;
+    let Count = Items.len().min(((App.Height - Field.Bottom - 14.0) / RowHeight) as usize);
+    if Count == 0 {
+        return;
+    }
+    let Selected = App.Panes[Pane].CompletionIndex;
+    let First = (Selected.unwrap_or(0) + 1).saturating_sub(Count).min(Items.len() - Count);
+    let Box = Rect::New(Field.Left, Field.Bottom + 2.0, Field.Width(), Count as f32 * RowHeight + 8.0);
     App.Draw.FillRounded(Box.Inset(-1.0, -1.0), App.Theme.Sizes.Radius, Colors.Scrim.WithAlpha(0.2));
     App.Draw.FillRounded(Box, App.Theme.Sizes.Radius, Colors.Raised);
     App.Draw.StrokeRounded(Box, App.Theme.Sizes.Radius, Colors.Border, 1.0);
     App.Hits.Push(Box, Hit::Overlay);
-    for (Index, Text) in Items.iter().enumerate() {
-        let Row = Rect::New(Box.Left + 4.0, Box.Top + 4.0 + Index as f32 * RowHeight, Box.Width() - 8.0, RowHeight);
+    for (Index, Text) in Items.iter().enumerate().skip(First).take(Count) {
+        let Row = Rect::New(Box.Left + 4.0, Box.Top + 4.0 + (Index - First) as f32 * RowHeight, Box.Width() - 8.0, RowHeight);
         let Target = Hit::Completion { Pane: Pane as u8, Index: Index as u16 };
-        if App.Panes[Pane].CompletionIndex == Some(Index) || App.Pointer.Hover == Target {
+        if Selected == Some(Index) || App.Pointer.Hover == Target {
             App.Draw.FillRounded(Row, 2.0, Colors.Selection);
         }
         App.Draw.Glyph(0xE8B7, Style::IconSmall, Rect::New(Row.Left + 4.0, Row.Top, 18.0, Row.Height()), Colors.TextMuted);
@@ -507,6 +519,8 @@ fn DrawPalette(App: &mut App, Window: Rect) {
     let RowHeight = Look.Sizes.RowHeight + 8.0;
     let Width = (Window.Width() * 0.5).clamp(420.0, 680.0);
     let Some(Overlay::Palette(State)) = &mut App.Overlay else { return };
+    let VisibleRows = PaletteRows(Window.Height(), Look.Sizes.RowHeight);
+    State.Clamp(VisibleRows);
     let Count = State.Items.len().min(VisibleRows);
     let Height = 44.0 + Count.max(1) as f32 * RowHeight + 10.0;
     let Box = Rect::New(Window.Left + (Window.Width() - Width) / 2.0, Window.Top + 64.0, Width, Height);
@@ -558,10 +572,11 @@ fn DrawPrompt(App: &mut App, Window: Rect) {
     let MessageWide: Vec<u16> = State.Message.encode_utf16().collect();
     let TextWidth = Width - 40.0;
     let Natural = App.Draw.WrappedHeight(&MessageWide, TextWidth, false);
-    let MessageHeight = Natural.min(Window.Height() * 0.55);
     let InputHeight = if State.Input.is_some() { 40.0 } else { 0.0 };
     let ToggleHeight = if State.Toggle.is_some() { 30.0 } else { 0.0 };
-    let Height = 52.0 + MessageHeight + InputHeight + ToggleHeight + 56.0;
+    let FixedHeight = 52.0 + InputHeight + ToggleHeight + 56.0;
+    let MessageHeight = Natural.min(Window.Height() * 0.55).min((Window.Height() - FixedHeight - 56.0).max(0.0));
+    let Height = FixedHeight + MessageHeight;
     let Box = Rect::New(Window.Left + (Window.Width() - Width) / 2.0, Window.Top + ((Window.Height() - Height) / 2.5).max(40.0), Width, Height);
     App.Draw.FillRounded(Box.Inset(-6.0, -6.0), Look.Sizes.Radius + 4.0, Colors.Scrim.WithAlpha(0.18));
     App.Draw.FillRounded(Box, Look.Sizes.Radius + 1.0, Colors.Raised);

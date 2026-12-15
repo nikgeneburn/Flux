@@ -837,6 +837,7 @@ impl App {
             Command::SortModified => self.SortBy(Pane, SortKey::Modified),
             Command::SortType => self.SortBy(Pane, SortKey::Type),
             Command::SortCreated => self.SortBy(Pane, SortKey::Created),
+            Command::IncreaseScale | Command::DecreaseScale | Command::ResetScale => self.ChangeInterfaceScale(Item),
             Command::ZoomIn | Command::ZoomOut => {
                 let Tab = self.TabMut(Pane);
                 let Step = if Item == Command::ZoomIn { 1.2 } else { 1.0 / 1.2 };
