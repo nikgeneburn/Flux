@@ -1,3 +1,5 @@
+mod Preview;
+
 use crate::Application::{App, Deferred, Event};
 use crate::FileSystem::Enumerate;
 use crate::FileSystem::{AttributeDirectory, AttributeReparsePoint, Location, ShellPath};
@@ -28,6 +30,9 @@ pub struct InspectorState {
     pub Modified: i64,
     pub Content: Option<PreviewContent>,
     pub Scroll: f32,
+    pub ContentHeight: f32,
+    ViewportHeight: f32,
+    Layout: Option<Preview::Layout>,
     pub Size: Option<FolderSize>,
     pub SizeToken: u64,
     pub SizeCancel: Option<CancelToken>,
@@ -39,16 +44,19 @@ const ImageExtensions: [&str; 22] = [
     "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif", "ico", "avif", "jxr", "dds", "raw", "cr2", "nef", "arw", "mp4", "mov", "mkv", "pdf",
 ];
 const TextLimit: usize = 96 * 1024;
+const DisplayLimit: usize = 24 * 1024;
 
 impl InspectorState {
     pub fn Accept(&mut self, Token: u64, Content: PreviewContent) {
         if Token == self.Token {
+            self.Layout = None;
             self.Content = Some(Content);
         }
     }
 
     pub fn AcceptModuleText(&mut self, Token: u64, Text: Option<String>) {
         if Token == self.Token {
+            self.Layout = None;
             self.ModuleText = Text;
         }
     }
@@ -60,7 +68,7 @@ impl InspectorState {
     }
 
     pub fn ScrollBy(&mut self, Delta: f32) {
-        self.Scroll = (self.Scroll + Delta).max(0.0);
+        self.Scroll = (self.Scroll + Delta).clamp(0.0, (self.ContentHeight - self.ViewportHeight).max(0.0));
     }
 }
 
@@ -136,6 +144,9 @@ impl App {
         }
         self.Inspector.Size = None;
         self.Inspector.Scroll = 0.0;
+        self.Inspector.Layout = None;
+        self.Inspector.ContentHeight = 0.0;
+        self.Inspector.ViewportHeight = 0.0;
         self.Inspector.Content = None;
         self.Inspector.ModuleText = None;
         self.Inspector.Token = NewIdentifier();
@@ -250,17 +261,10 @@ pub fn DrawInspector(App: &mut App, Area: Rect) {
     let Pane = App.ActivePane;
     let mut Remaining = Area.Inset(14.0, 12.0);
     App.Draw.PushClip(Area);
-    if let Some(Report) = App.Tab(Pane).Report.as_ref().map(|Report| (Report.Title.clone(), Report.Text.clone())) {
-        let (Title, Text) = Report;
-        App.Draw.Label(&Title, Style::Strong, Remaining.TakeTop(22.0), Colors.Text, Align::Left);
+    if let Some(Report) = &App.Panes[Pane].Current().Report {
+        App.Draw.Label(&Report.Title, Style::Strong, Remaining.TakeTop(22.0), Colors.Text, Align::Left);
         Remaining.TakeTop(6.0);
-        let Wide: Vec<u16> = Text.encode_utf16().collect();
-        let Height = App.Draw.WrappedHeight(&Wide, Remaining.Width(), true);
-        App.Inspector.Scroll = App.Inspector.Scroll.min((Height - Remaining.Height() + 20.0).max(0.0));
-        let Scroll = App.Inspector.Scroll;
-        App.Draw.PushClip(Remaining);
-        App.Draw.Wrapped(&Wide, Rect { Top: Remaining.Top - Scroll, Bottom: Remaining.Top - Scroll + Height + 4.0, ..Remaining }, Colors.TextMuted, true);
-        App.Draw.PopClip();
+        Preview::Draw(App, Remaining);
         App.Draw.PopClip();
         return;
     }
@@ -292,7 +296,11 @@ pub fn DrawInspector(App: &mut App, Area: Rect) {
     let Kind = if !Tab.Listing.Drives.is_empty() && Tab.Listing.Root.is_none() { "Drive".to_string() } else { TypeName(&Tab.Listing, Index).to_string() };
     let IsDirectory = Item.Attributes & AttributeDirectory != 0;
     let Scale = App.Scale();
-    let PreviewHeight = (Remaining.Width() * 0.75).min(260.0);
+    let mut PreviewHeight = (Remaining.Width() * 0.75).min(260.0);
+    if matches!(App.Inspector.Content, Some(PreviewContent::Text { .. })) || App.Inspector.ModuleText.is_some() {
+        let DetailsHeight = if App.Inspector.LinkTarget.is_some() { 248.0 } else { 228.0 };
+        PreviewHeight = PreviewHeight.min((Remaining.Height() - DetailsHeight - 96.0).max(0.0));
+    }
     let PreviewArea = Remaining.TakeTop(PreviewHeight);
     let Extension = Full.extension().map(|Extension| Extension.to_string_lossy().to_lowercase()).unwrap_or_default();
     let WantsThumbnail = ImageExtensions.contains(&Extension.as_str());
@@ -303,14 +311,15 @@ pub fn DrawInspector(App: &mut App, Area: Rect) {
             let Target = Fit(Width as f32 / Scale, Height as f32 / Scale, PreviewArea);
             App.Draw.Bitmap(&Image, Target, 1.0);
         }
-        None => {
+        None if PreviewArea.Height() > 0.0 => {
             let Listing = &mut App.Panes[Pane].CurrentMut().Listing;
             let IconIndex = App.Media.IconIndex(Listing, Index);
             if let Some(Image) = App.Media.IconBitmap(&App.Draw, IconIndex, (96.0 * Scale) as u32) {
-                let Size = 72.0;
+                let Size = PreviewArea.Height().min(72.0);
                 App.Draw.Bitmap(&Image, Rect::New(PreviewArea.Left + (PreviewArea.Width() - Size) / 2.0, PreviewArea.Top + (PreviewArea.Height() - Size) / 2.0, Size, Size), 1.0);
             }
         }
+        None => {}
     }
     Remaining.TakeTop(10.0);
     App.Draw.Label(&Name, Style::Strong, Remaining.TakeTop(22.0), Colors.Text, Align::Left);
@@ -344,11 +353,10 @@ pub fn DrawInspector(App: &mut App, Area: Rect) {
     Buttons.TakeLeft(6.0);
     ActionButton(App, Buttons, "Properties", 3);
     Remaining.TakeTop(12.0);
-    let Body = match (&App.Inspector.ModuleText, &App.Inspector.Content) {
-        (Some(Text), _) => Some((Text.encode_utf16().collect::<Vec<u16>>(), "Module preview".to_string())),
+    let Caption = match (&App.Inspector.ModuleText, &App.Inspector.Content) {
+        (Some(_), _) => Some("Module preview".to_string()),
         (None, Some(PreviewContent::Text { Body, Truncated, Encoding })) => {
-            let Shown = &Body[..Body.len().min(24 * 1024)];
-            Some((Shown.to_vec(), format!("{Encoding}{}", if *Truncated || Shown.len() < Body.len() { " · first part" } else { "" })))
+            Some(format!("{Encoding}{}", if *Truncated || Body.len() > DisplayLimit { " · first part" } else { "" }))
         }
         (None, Some(PreviewContent::Binary)) => {
             App.Draw.Label("Binary file", Style::Small, Remaining.TakeTop(18.0), Colors.TextFaint, Align::Left);
@@ -360,16 +368,11 @@ pub fn DrawInspector(App: &mut App, Area: Rect) {
         }
         _ => None,
     };
-    if let Some((Text, Caption)) = Body {
+    if let Some(Caption) = Caption {
         App.Draw.HorizontalLine(Remaining.Left, Remaining.Right, Remaining.Top, Colors.Border);
         Remaining.TakeTop(6.0);
         App.Draw.Label(&Caption, Style::Small, Remaining.TakeTop(18.0), Colors.TextFaint, Align::Left);
-        let Height = App.Draw.WrappedHeight(&Text, Remaining.Width(), true);
-        App.Inspector.Scroll = App.Inspector.Scroll.min((Height - Remaining.Height() + 20.0).max(0.0));
-        let Scroll = App.Inspector.Scroll;
-        App.Draw.PushClip(Remaining);
-        App.Draw.Wrapped(&Text, Rect { Top: Remaining.Top - Scroll, Bottom: Remaining.Top - Scroll + Height + 4.0, ..Remaining }, Colors.Text.Mix(Colors.TextMuted, 0.3), true);
-        App.Draw.PopClip();
+        Preview::Draw(App, Remaining);
     }
     App.Draw.PopClip();
 }

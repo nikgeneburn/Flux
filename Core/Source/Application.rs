@@ -85,6 +85,8 @@ pub enum DragState {
     Column { Column: usize, StartX: f32, StartWidth: f32 },
     TabMove { Pane: usize, Index: usize, StartX: f32, Moved: bool },
     Thumb { Pane: usize, Grab: f32 },
+    PreviewThumb { Grab: f32 },
+    PreviewTrack,
     Text { Target: Hit },
 }
 

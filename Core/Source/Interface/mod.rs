@@ -125,6 +125,8 @@ pub enum Hit {
     SidebarArea,
     Inspector,
     InspectorAction(u8),
+    PreviewTrack,
+    PreviewThumb,
     PaletteRow(u32),
     PaletteInput,
     PromptButton(u8),
@@ -504,9 +506,8 @@ impl Renderer {
         self.Text(&[Code], Kind, Area, Value, Align::Center);
     }
 
-    pub fn Wrapped(&self, Text: &[u16], Area: Rect, Value: Color, Monospace: bool) -> f32 {
-        let Format = if Monospace { self.MonoWrapFormat.as_ref() } else { self.WrapFormat.as_ref() };
-        let Some(Format) = Format else { return 0.0 };
+    pub fn Wrapped(&self, Text: &[u16], Area: Rect, Value: Color) -> f32 {
+        let Some(Format) = &self.WrapFormat else { return 0.0 };
         let Height = match self.Layout(Text, Format, Area.Width()) {
             Some(Layout) => {
                 let mut Metrics = DWRITE_TEXT_METRICS::default();
@@ -529,9 +530,8 @@ impl Renderer {
         Height
     }
 
-    pub fn WrappedHeight(&self, Text: &[u16], Width: f32, Monospace: bool) -> f32 {
-        let Format = if Monospace { self.MonoWrapFormat.as_ref() } else { self.WrapFormat.as_ref() };
-        let Some(Format) = Format else { return 0.0 };
+    pub fn WrappedHeight(&self, Text: &[u16], Width: f32) -> f32 {
+        let Some(Format) = &self.WrapFormat else { return 0.0 };
         let Some(Layout) = self.Layout(Text, Format, Width) else { return 0.0 };
         let mut Metrics = DWRITE_TEXT_METRICS::default();
         unsafe {

@@ -18,7 +18,8 @@ Flux is built to replace File Explorer as your everyday file manager. Folders op
 - Details, List, Grid and Thumbnails views with sortable, resizable and configurable columns
 - True folder sizes: the Size column shows everything inside each folder, computed in the background, cached on disk, verified with per-folder content hashes and kept current by a live change watcher
 - Sidebar with collapsible Favorites, Recent and folder tree, plus drives with a blue-to-red usage bar
-- Inspector panel with previews of images, text and binary files, folder sizes and quick actions
+- Inspector panel with image, text and binary previews, folder sizes and quick actions
+- Text previews with line numbers and a draggable scrollbar. Wrapped lines keep their original number.
 - Browse into zip archives like folders: open, copy out, paste or drop in, rename and delete inside them through Windows' own zip support
 
 **Finding things**

@@ -294,7 +294,7 @@ pub fn Draw(App: &mut App) {
     let Wide: Vec<u16> = Content.encode_utf16().collect();
     let Colors = App.Theme.Colors.clone();
     let Width = App.Draw.Measure(&Wide, crate::Interface::Style::Body).min(MaxWidth) + 2.0;
-    let Height = App.Draw.WrappedHeight(&Wide, Width, false);
+    let Height = App.Draw.WrappedHeight(&Wide, Width);
     let BoxWidth = Width + Padding * 2.0;
     let BoxHeight = Height + Padding * 2.0;
     let mut Left = App.Pointer.X + 14.0;
@@ -309,7 +309,7 @@ pub fn Draw(App: &mut App) {
     App.Draw.FillRounded(Rect::New(Box.Left + 1.0, Box.Top + 2.0, Box.Width(), Box.Height()), 6.0, Colors.Scrim);
     App.Draw.FillRounded(Box, 6.0, Colors.Raised);
     App.Draw.StrokeRounded(Box, 6.0, Colors.BorderStrong, 1.0);
-    App.Draw.Wrapped(&Wide, Rect::New(Box.Left + Padding, Box.Top + Padding, Width, Height + 4.0), Colors.Text, false);
+    App.Draw.Wrapped(&Wide, Rect::New(Box.Left + Padding, Box.Top + Padding, Width, Height + 4.0), Colors.Text);
 }
 
 #[cfg(test)]

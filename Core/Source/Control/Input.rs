@@ -421,6 +421,18 @@ impl App {
                 let Direction = if Thumb.is_some_and(|Thumb| Y < Thumb.Top) { -1.0 } else { 1.0 };
                 FileView::ScrollBy(self, TrackPane, Direction * Page, false);
             }
+            (0, Hit::PreviewThumb) => {
+                self.Pointer.Hover = Target;
+                self.Pointer.Drag = DragState::PreviewThumb { Grab: Y - Area.Top };
+            }
+            (0, Hit::PreviewTrack) => {
+                self.Pointer.Hover = Target;
+                self.Pointer.Drag = DragState::PreviewTrack;
+                if let Some(Thumb) = self.Hits.AreaOf(Hit::PreviewThumb) {
+                    let Direction = if Y < Thumb.Top { -1.0 } else { 1.0 };
+                    self.Inspector.ScrollBy(Direction * Area.Height() * 0.9);
+                }
+            }
             (_, Hit::List { Pane: ListPane }) => self.ListMouseDown(Button, ListPane as usize, X, Y, Double, Control, Shift),
             (0, Hit::SidebarToggle(Row)) => self.ToggleTreeRow(Row as usize),
             (0, Hit::Overlay) => {}
@@ -657,7 +669,7 @@ impl App {
             Repaint = true;
         }
         match self.Pointer.Drag.clone() {
-            DragState::Idle => {}
+            DragState::Idle | DragState::PreviewTrack => {}
             DragState::Pending { Pane, X: StartX, Y: StartY, .. } => {
                 if !Platform::KeyDown(0x01) {
                     self.Pointer.Drag = DragState::Idle;
@@ -741,6 +753,12 @@ impl App {
                     Repaint = true;
                 }
             }
+            DragState::PreviewThumb { Grab } => {
+                if let Some(Track) = self.Hits.AreaOf(Hit::PreviewTrack) {
+                    self.Inspector.Scroll = OffsetForThumb(Track, Y - Grab, self.Inspector.ContentHeight, Track.Height());
+                    Repaint = true;
+                }
+            }
             DragState::Text { Target: Owner } => {
                 crate::Interface::Overlays::DragText(self, Owner, X);
                 Repaint = true;
@@ -777,7 +795,7 @@ impl App {
             Hit::SidebarRow(_) | Hit::SidebarToggle(_) | Hit::SidebarArea => {
                 crate::Interface::Chrome::Sidebar::Scroll(self, -Delta / 120.0 * 3.0 * self.Theme.Sizes.SidebarRowHeight);
             }
-            Hit::Inspector | Hit::InspectorAction(_) => self.Inspector.ScrollBy(-Delta / 120.0 * 48.0),
+            Hit::Inspector | Hit::InspectorAction(_) | Hit::PreviewTrack | Hit::PreviewThumb => self.Inspector.ScrollBy(-Delta / 120.0 * 48.0),
             Hit::Tab { Pane, .. } | Hit::TabStrip { Pane } => {
                 self.ActivePane = Pane as usize;
                 self.Execute(if Delta > 0.0 { Command::PreviousTab } else { Command::NextTab });

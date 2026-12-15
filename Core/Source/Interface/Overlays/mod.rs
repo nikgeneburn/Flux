@@ -557,7 +557,7 @@ fn DrawPrompt(App: &mut App, Window: Rect) {
     let Some(Overlay::Prompt(State)) = &mut App.Overlay else { return };
     let MessageWide: Vec<u16> = State.Message.encode_utf16().collect();
     let TextWidth = Width - 40.0;
-    let Natural = App.Draw.WrappedHeight(&MessageWide, TextWidth, false);
+    let Natural = App.Draw.WrappedHeight(&MessageWide, TextWidth);
     let MessageHeight = Natural.min(Window.Height() * 0.55);
     let InputHeight = if State.Input.is_some() { 40.0 } else { 0.0 };
     let ToggleHeight = if State.Toggle.is_some() { 30.0 } else { 0.0 };
@@ -574,7 +574,7 @@ fn DrawPrompt(App: &mut App, Window: Rect) {
     let MessageArea = Rect::New(Box.Left + 20.0, Box.Top + 50.0, TextWidth, MessageHeight);
     State.Scroll = State.Scroll.min((Natural - MessageHeight).max(0.0));
     App.Draw.PushClip(MessageArea);
-    App.Draw.Wrapped(&MessageWide, Rect { Top: MessageArea.Top - State.Scroll, Bottom: MessageArea.Top - State.Scroll + Natural + 4.0, ..MessageArea }, Colors.TextMuted, false);
+    App.Draw.Wrapped(&MessageWide, Rect { Top: MessageArea.Top - State.Scroll, Bottom: MessageArea.Top - State.Scroll + Natural + 4.0, ..MessageArea }, Colors.TextMuted);
     App.Draw.PopClip();
     let mut Y = MessageArea.Bottom + 10.0;
     if let Some(Edit) = &mut State.Input {
