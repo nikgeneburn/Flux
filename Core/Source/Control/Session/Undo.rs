@@ -1,4 +1,5 @@
 use crate::FileSystem::Operations::{Request, Summary};
+use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub struct UndoRecord {
@@ -11,7 +12,7 @@ pub struct UndoRecord {
 pub enum Purpose {
     Normal,
     Undo(UndoRecord),
-    Redo,
+    Redo(UndoRecord),
 }
 
 #[derive(Default)]
@@ -23,20 +24,58 @@ pub struct UndoStack {
 const Limit: usize = 100;
 
 impl UndoStack {
-    pub fn Push(&mut self, Record: UndoRecord) {
-        self.Done.push(Record);
+    pub fn Finish(&mut self, Reason: Purpose, Result: &Summary) {
+        let Undoing = matches!(Reason, Purpose::Undo(_));
+        match Reason {
+            Purpose::Normal => {
+                if let Some(Record) = RecordFor(Result) {
+                    self.Done.push(Record);
+                    self.Undone.clear();
+                }
+            }
+            Purpose::Undo(Record) | Purpose::Redo(Record) if matches!(Result.Request, Request::MovePairs(_)) => {
+                self.FinishMoves(Record, Result, Undoing);
+            }
+            Purpose::Undo(Record) => {
+                if Result.Errors.is_empty() && !Result.Cancelled {
+                    self.Undone.push(Record);
+                }
+            }
+            Purpose::Redo(_) => {
+                if let Some(Record) = RecordFor(Result) {
+                    self.Done.push(Record);
+                }
+            }
+        }
         if self.Done.len() > Limit {
             self.Done.remove(0);
         }
-        self.Undone.clear();
+        if self.Undone.len() > Limit {
+            self.Undone.remove(0);
+        }
     }
 
-    pub fn PushUndone(&mut self, Record: UndoRecord) {
-        self.Undone.push(Record);
-    }
-
-    pub fn PushDone(&mut self, Record: UndoRecord) {
-        self.Done.push(Record);
+    fn FinishMoves(&mut self, mut Record: UndoRecord, Result: &Summary, Undoing: bool) {
+        let (Pending, Completed) = if Undoing { (&mut self.Done, &mut self.Undone) } else { (&mut self.Undone, &mut self.Done) };
+        let Request::MovePairs(Pairs) = &mut Record.Forward else { return };
+        if Result.Moved.len() == Pairs.len() {
+            Completed.push(Record);
+            return;
+        }
+        if Result.Moved.is_empty() {
+            if Result.Cancelled {
+                Pending.push(Record);
+            }
+            return;
+        }
+        let mut Moved = Result.Moved.iter().map(|(From, To)| if Undoing { (To, From) } else { (From, To) }).peekable();
+        let (Applied, Remaining) = Pairs.drain(..).partition(|(From, To)| Moved.next_if(|Pair| *Pair == (From, To)).is_some());
+        if let Some(Record) = MoveRecord(Applied) {
+            Completed.push(Record);
+        }
+        if Result.Cancelled && let Some(Record) = MoveRecord(Remaining) {
+            Pending.push(Record);
+        }
     }
 
     pub fn TakeUndo(&mut self) -> Option<UndoRecord> {
@@ -48,7 +87,19 @@ impl UndoStack {
     }
 }
 
-pub fn RecordFor(Result: &Summary) -> Option<UndoRecord> {
+fn MoveRecord(Forward: Vec<(PathBuf, PathBuf)>) -> Option<UndoRecord> {
+    let Count = Forward.len();
+    let (From, To) = Forward.first()?;
+    let IsRename = Count == 1 && From.parent() == To.parent();
+    let Reverse = Forward.iter().map(|(From, To)| (To.clone(), From.clone())).collect();
+    Some(UndoRecord {
+        Title: if IsRename { "Rename".to_string() } else { format!("Move of {Count} item{}", if Count == 1 { "" } else { "s" }) },
+        Forward: Request::MovePairs(Forward),
+        Reverse: Request::MovePairs(Reverse),
+    })
+}
+
+fn RecordFor(Result: &Summary) -> Option<UndoRecord> {
     match &Result.Request {
         Request::CopyInto { .. } => {
             if Result.Created.is_empty() {
@@ -60,18 +111,7 @@ pub fn RecordFor(Result: &Summary) -> Option<UndoRecord> {
                 Reverse: Request::Recycle(Result.Created.clone()),
             })
         }
-        Request::MoveInto { .. } | Request::MovePairs(_) => {
-            if Result.Moved.is_empty() {
-                return None;
-            }
-            let Reverse: Vec<_> = Result.Moved.iter().map(|(From, To)| (To.clone(), From.clone())).collect();
-            let IsRename = Result.Moved.len() == 1 && Result.Moved[0].0.parent() == Result.Moved[0].1.parent();
-            Some(UndoRecord {
-                Title: if IsRename { "Rename".to_string() } else { format!("Move of {} item{}", Reverse.len(), if Reverse.len() == 1 { "" } else { "s" }) },
-                Forward: Request::MovePairs(Result.Moved.clone()),
-                Reverse: Request::MovePairs(Reverse),
-            })
-        }
+        Request::MoveInto { .. } | Request::MovePairs(_) => MoveRecord(Result.Moved.clone()),
         Request::CreateFolder(Item) | Request::CreateFile(Item) => {
             if Result.Created.is_empty() {
                 return None;
