@@ -4,9 +4,11 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP,
     HGDIOBJ,
 };
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Controls::{ILD_TRANSPARENT, IImageList};
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHGetImageList, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
+    IShellItem, IShellItemImageFactory, IThumbnailCache, LocalThumbnailCache, SHGetImageList, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL,
+    SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, WTS_FORCEEXTRACTION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
@@ -143,11 +145,36 @@ pub fn SystemIcon(Index: i32, PixelSize: u32) -> Option<Pixels> {
     }
 }
 
-pub fn Thumbnail(Item: &Path, PixelSize: u32, ThumbnailOnly: bool) -> Option<Pixels> {
+fn FreshThumbnail(Shell: &IShellItem, PixelSize: u32) -> Option<Pixels> {
+    unsafe {
+        let Cache: IThumbnailCache = CoCreateInstance(&LocalThumbnailCache, None, CLSCTX_INPROC_SERVER).ok()?;
+        let mut Shared = None;
+        Cache.GetThumbnail(Shell, PixelSize, WTS_FORCEEXTRACTION, Some(&mut Shared), None, None).ok()?;
+        let Bitmap = Shared?;
+        ReadBitmap(Bitmap.GetSharedBitmap().ok()?)
+    }
+}
+
+pub fn Thumbnail(Item: &Path, PixelSize: u32, ThumbnailOnly: bool, Refresh: bool) -> Option<Pixels> {
     let Shell = super::Shell::ShellItem(Item)?;
+    if Refresh {
+        if let Some(mut Image) = FreshThumbnail(&Shell, PixelSize) {
+            Premultiply(&mut Image.Data);
+            return Some(Image);
+        }
+        if ThumbnailOnly {
+            return None;
+        }
+    }
     unsafe {
         let Factory: IShellItemImageFactory = windows::core::Interface::cast(&Shell).ok()?;
-        let Flags = if ThumbnailOnly { SIIGBF(SIIGBF_BIGGERSIZEOK.0 | SIIGBF_THUMBNAILONLY.0) } else { SIIGBF_BIGGERSIZEOK };
+        let Flags = if Refresh {
+            SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY
+        } else if ThumbnailOnly {
+            SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY
+        } else {
+            SIIGBF_BIGGERSIZEOK
+        };
         let Bitmap = BitmapGuard(Factory.GetImage(SIZE { cx: PixelSize as i32, cy: PixelSize as i32 }, Flags).ok()?);
         let mut Image = ReadBitmap(Bitmap.0)?;
         Premultiply(&mut Image.Data);

@@ -309,7 +309,7 @@ pub fn OverlayButton(App: &mut App, Target: Hit) {
             }
         }
         Hit::ModuleAction { Row, Action } => ModuleAction(App, Row as usize, Action),
-        Hit::MenuRow { Level, Index } => Menu::Activate(App, Level, Index as usize),
+        Hit::MenuRow { Level, Index } => Menu::Activate(App, Level as usize, Index as usize, false),
         Hit::SettingsRow(Index) => Menu::Settings::SettingsClick(App, Index),
         Hit::Completion { Pane, Index } => {
             let Pane = Pane as usize;

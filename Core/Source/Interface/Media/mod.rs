@@ -1,24 +1,31 @@
 use super::Renderer;
 use crate::Application::Event;
 use crate::FileSystem::Sorting::Fold;
-use crate::FileSystem::{AttributeDirectory, AttributeReadOnly, AttributeSystem, Listing};
+use crate::FileSystem::{AttributeDirectory, AttributeReadOnly, AttributeSystem, Entry, Listing};
 use crate::Platform::Imaging::{self, Pixels};
 use crate::Platform::Shell;
-use crate::Services::Workers::{EventSink, Spawn};
+use crate::Services::Workers::{EventSink, NewIdentifier, Spawn};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
 
-pub enum MediaJob {
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ThumbKey {
+    Item: PathBuf,
+    Size: u32,
+    Modified: i64,
+}
+
+enum MediaJob {
     Icon { Item: PathBuf, Attributes: u32 },
-    Thumbnail { Item: PathBuf, Size: u32, ThumbnailOnly: bool },
+    Thumbnail { Key: ThumbKey, Token: u64, ThumbnailOnly: bool, Refresh: bool },
 }
 
 pub enum MediaResult {
     Icon { Item: PathBuf, Index: i32 },
-    Thumbnail { Item: PathBuf, Size: u32, Image: Option<Pixels> },
+    Thumbnail { Key: ThumbKey, Token: u64, Image: Option<Pixels> },
 }
 
 struct Queue {
@@ -26,12 +33,28 @@ struct Queue {
     Signal: Condvar,
 }
 
+enum ThumbState {
+    Loading(u64),
+    Ready { Image: Option<ID2D1Bitmap>, Width: u32, Height: u32, Bytes: usize },
+}
+
 struct Thumb {
-    Image: Option<ID2D1Bitmap>,
-    Width: u32,
-    Height: u32,
-    Bytes: usize,
+    Directory: bool,
+    State: ThumbState,
     Used: u64,
+}
+
+impl Thumb {
+    fn IsLoading(&self, Token: u64) -> bool {
+        matches!(self.State, ThumbState::Loading(Current) if Current == Token)
+    }
+
+    fn Bytes(&self) -> usize {
+        match self.State {
+            ThumbState::Ready { Bytes, .. } => Bytes,
+            _ => 0,
+        }
+    }
 }
 
 pub struct Media {
@@ -40,10 +63,9 @@ pub struct Media {
     PathIcons: HashMap<PathBuf, i32>,
     PendingIcons: HashSet<PathBuf>,
     WantedIcons: HashSet<PathBuf>,
-    WantedThumbs: HashSet<(PathBuf, u32)>,
     Bitmaps: HashMap<(i32, u32), Option<ID2D1Bitmap>>,
-    Thumbs: HashMap<(PathBuf, u32), Thumb>,
-    PendingThumbs: HashSet<(PathBuf, u32)>,
+    Thumbs: HashMap<ThumbKey, Thumb>,
+    DirtyFolders: HashSet<PathBuf>,
     UsedBytes: usize,
     Budget: usize,
     Clock: u64,
@@ -52,6 +74,7 @@ pub struct Media {
 
 const UniqueIconExtensions: [&str; 11] = ["exe", "ico", "lnk", "url", "cur", "ani", "msc", "cpl", "scr", "appref-ms", "website"];
 const QueueLimit: usize = 256;
+const DirtyFolderLimit: usize = 8192;
 
 fn Worker(Shared: Arc<Queue>, Sink: EventSink) {
     unsafe {
@@ -76,9 +99,9 @@ fn Worker(Shared: Arc<Queue>, Sink: EventSink) {
                 let Index = Shell::IconIndex(&Item, Attributes, false);
                 MediaResult::Icon { Item, Index }
             }
-            MediaJob::Thumbnail { Item, Size, ThumbnailOnly } => {
-                let Image = Imaging::Thumbnail(&Item, Size, ThumbnailOnly);
-                MediaResult::Thumbnail { Item, Size, Image }
+            MediaJob::Thumbnail { Key, Token, ThumbnailOnly, Refresh } => {
+                let Image = Imaging::Thumbnail(&Key.Item, Key.Size, ThumbnailOnly, Refresh);
+                MediaResult::Thumbnail { Key, Token, Image }
             }
         };
         Sink.Send(Event::Media(Result));
@@ -100,10 +123,9 @@ impl Media {
             PathIcons: HashMap::new(),
             PendingIcons: HashSet::new(),
             WantedIcons: HashSet::new(),
-            WantedThumbs: HashSet::new(),
             Bitmaps: HashMap::new(),
             Thumbs: HashMap::new(),
-            PendingThumbs: HashSet::new(),
+            DirtyFolders: HashSet::new(),
             UsedBytes: 0,
             Budget: BudgetMegabytes as usize * 1024 * 1024,
             Clock: 0,
@@ -132,28 +154,19 @@ impl Media {
                 MediaJob::Icon { Item, .. } => {
                     self.PendingIcons.remove(&Item);
                 }
-                MediaJob::Thumbnail { Item, Size, .. } => {
-                    self.PendingThumbs.remove(&(Item, Size));
+                MediaJob::Thumbnail { Key, Token, .. } => {
+                    if self.Thumbs.get(&Key).is_some_and(|Entry| Entry.IsLoading(Token)) {
+                        self.Thumbs.remove(&Key);
+                    }
                 }
             }
         }
-    }
-
-    pub fn CancelPending(&mut self) {
-        let mut Guard = self.Shared.Jobs.lock().unwrap_or_else(|Poisoned| Poisoned.into_inner());
-        Guard.0.clear();
-        drop(Guard);
-        self.PendingIcons.clear();
-        self.PendingThumbs.clear();
     }
 
     pub fn BeginFrame(&mut self, Draw: &Renderer) {
         if Draw.Generation != self.Generation {
             self.Generation = Draw.Generation;
             self.Bitmaps.clear();
-            for Thumb in self.Thumbs.values_mut() {
-                Thumb.Image = None;
-            }
             self.Thumbs.clear();
             self.UsedBytes = 0;
         }
@@ -162,29 +175,29 @@ impl Media {
 
     pub fn EndFrame(&mut self) {
         let mut Guard = self.Shared.Jobs.lock().unwrap_or_else(|Poisoned| Poisoned.into_inner());
-        let mut Stale = Vec::new();
-        Guard.0.retain(|Job| {
-            let Keep = match Job {
-                MediaJob::Icon { Item, .. } => self.WantedIcons.contains(Item),
-                MediaJob::Thumbnail { Item, Size, .. } => self.WantedThumbs.contains(&(Item.clone(), *Size)),
-            };
-            if !Keep {
-                Stale.push(match Job {
-                    MediaJob::Icon { Item, .. } => (Item.clone(), None),
-                    MediaJob::Thumbnail { Item, Size, .. } => (Item.clone(), Some(*Size)),
-                });
+        Guard.0.retain(|Job| match Job {
+            MediaJob::Icon { Item, .. } => {
+                let Keep = self.WantedIcons.contains(Item);
+                if !Keep {
+                    self.PendingIcons.remove(Item);
+                }
+                Keep
             }
-            Keep
+            MediaJob::Thumbnail { Key, Token, .. } => {
+                let Some(Entry) = self.Thumbs.get(Key) else { return false };
+                if !Entry.IsLoading(*Token) {
+                    return false;
+                }
+                if Entry.Used != self.Clock {
+                    self.Thumbs.remove(Key);
+                    return false;
+                }
+                true
+            }
         });
         drop(Guard);
-        for (Item, Size) in Stale {
-            match Size {
-                None => self.PendingIcons.remove(&Item),
-                Some(Size) => self.PendingThumbs.remove(&(Item, Size)),
-            };
-        }
         self.WantedIcons.clear();
-        self.WantedThumbs.clear();
+        self.Trim();
     }
 
     fn NeedsPerFileIcon(Data: &Listing, Index: u32) -> bool {
@@ -240,17 +253,20 @@ impl Media {
             .clone()
     }
 
-    pub fn Thumbnail(&mut self, Item: &Path, PixelSize: u32, ThumbnailOnly: bool) -> Option<(ID2D1Bitmap, u32, u32)> {
-        let Size = Bucket(PixelSize);
-        let Key = (Item.to_path_buf(), Size);
+    pub fn Thumbnail(&mut self, Item: PathBuf, Data: &Entry, PixelSize: u32, ThumbnailOnly: bool) -> Option<(ID2D1Bitmap, u32, u32)> {
+        let Key = ThumbKey { Item, Size: Bucket(PixelSize), Modified: Data.Modified };
         if let Some(Entry) = self.Thumbs.get_mut(&Key) {
             Entry.Used = self.Clock;
-            return Entry.Image.clone().map(|Image| (Image, Entry.Width, Entry.Height));
+            return match &Entry.State {
+                ThumbState::Ready { Image, Width, Height, .. } => Image.clone().map(|Image| (Image, *Width, *Height)),
+                ThumbState::Loading(_) => None,
+            };
         }
-        if self.PendingThumbs.insert(Key.clone()) {
-            self.Submit(MediaJob::Thumbnail { Item: Key.0.clone(), Size, ThumbnailOnly });
-        }
-        self.WantedThumbs.insert(Key);
+        let Directory = Data.Attributes & AttributeDirectory != 0;
+        let Refresh = Directory && self.DirtyFolders.contains(&Key.Item);
+        let Token = NewIdentifier();
+        self.Thumbs.insert(Key.clone(), Thumb { Directory, State: ThumbState::Loading(Token), Used: self.Clock });
+        self.Submit(MediaJob::Thumbnail { Key, Token, ThumbnailOnly, Refresh });
         None
     }
 
@@ -263,9 +279,14 @@ impl Media {
                 }
                 self.PathIcons.insert(Item, Index);
             }
-            MediaResult::Thumbnail { Item, Size, Image } => {
-                let Key = (Item, Size);
-                self.PendingThumbs.remove(&Key);
+            MediaResult::Thumbnail { Key, Token, Image } => {
+                let Some(Entry) = self.Thumbs.get_mut(&Key) else { return };
+                if !Entry.IsLoading(Token) {
+                    return;
+                }
+                if Entry.Directory {
+                    self.DirtyFolders.remove(&Key.Item);
+                }
                 let (Bitmap, Width, Height, Bytes) = match Image {
                     Some(Image) => {
                         let Bytes = Image.Data.len();
@@ -274,7 +295,7 @@ impl Media {
                     None => (None, 0, 0, 0),
                 };
                 self.UsedBytes += Bytes;
-                self.Thumbs.insert(Key, Thumb { Image: Bitmap, Width, Height, Bytes, Used: self.Clock });
+                Entry.State = ThumbState::Ready { Image: Bitmap, Width, Height, Bytes };
                 self.Trim();
             }
         }
@@ -284,29 +305,60 @@ impl Media {
         if self.UsedBytes <= self.Budget && self.Thumbs.len() <= 20000 {
             return;
         }
-        let mut Ages: Vec<(u64, (PathBuf, u32))> = self.Thumbs.iter().map(|(Key, Entry)| (Entry.Used, Key.clone())).collect();
+        let mut Ages: Vec<(u64, ThumbKey)> = self.Thumbs.iter().map(|(Key, Entry)| (Entry.Used, Key.clone())).collect();
         Ages.sort_unstable_by_key(|(Used, _)| *Used);
         for (_, Key) in Ages {
             if self.UsedBytes <= self.Budget * 3 / 4 && self.Thumbs.len() <= 15000 {
                 break;
             }
             if let Some(Removed) = self.Thumbs.remove(&Key) {
-                self.UsedBytes -= Removed.Bytes;
+                self.UsedBytes -= Removed.Bytes();
             }
         }
     }
 
-    pub fn Forget(&mut self, Item: &Path) {
-        self.Thumbs.retain(|(Path, _), Entry| {
-            if Path == Item {
-                false
-            } else {
-                let _ = Entry;
-                true
+    fn Forget(&mut self, Changed: impl Fn(&Path) -> bool) {
+        self.Thumbs.retain(|Key, Entry| {
+            if !Changed(&Key.Item) {
+                return true;
             }
+            if Entry.Directory {
+                Self::MarkDirty(&mut self.DirtyFolders, &Key.Item);
+            }
+            self.UsedBytes -= Entry.Bytes();
+            false
         });
-        self.UsedBytes = self.Thumbs.values().map(|Entry| Entry.Bytes).sum();
-        self.PathIcons.remove(Item);
+        self.PathIcons.retain(|Item, _| !Changed(Item));
+    }
+
+    fn MarkDirty(Folders: &mut HashSet<PathBuf>, Item: &Path) {
+        if Folders.contains(Item) {
+            return;
+        }
+        if Folders.len() >= DirtyFolderLimit {
+            Folders.clear();
+        }
+        Folders.insert(Item.to_path_buf());
+    }
+
+    pub fn FoldersChanged(&mut self, Folders: HashSet<&Path>) {
+        if Folders.is_empty() {
+            return;
+        }
+        self.Forget(|Item| Folders.contains(Item));
+        for Folder in Folders {
+            Self::MarkDirty(&mut self.DirtyFolders, Folder);
+        }
+    }
+
+    pub fn DirectoryChanged(&mut self, Directory: &Path, Changed: &HashSet<PathBuf>) {
+        self.Forget(|Item| Item == Directory || Changed.contains(Item));
+        Self::MarkDirty(&mut self.DirtyFolders, Directory);
+    }
+
+    pub fn RefreshDirectory(&mut self, Directory: &Path) {
+        self.Forget(|Item| Item == Directory || Item.parent() == Some(Directory));
+        Self::MarkDirty(&mut self.DirtyFolders, Directory);
     }
 
     pub fn CacheBytes(&self) -> usize {

@@ -490,7 +490,7 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
                 } else {
                     let Path = App.Tab(Pane).Listing.FullPath(Index);
                     let Pixel = (Visual.Height().min(Visual.Width()) * Scale) as u32;
-                    match App.Media.Thumbnail(&Path, Pixel, false) {
+                    match App.Media.Thumbnail(Path, &Item, Pixel, false) {
                         Some((Image, Width, Height)) => {
                             let Target = Fit(Width as f32 / Scale, Height as f32 / Scale, Visual);
                             App.Draw.Bitmap(&Image, Target, IconOpacity);

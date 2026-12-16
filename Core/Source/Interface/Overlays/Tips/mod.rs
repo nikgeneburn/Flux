@@ -190,6 +190,7 @@ fn EntryText(Purpose: &MenuPurpose, Entry: &MenuEntry) -> Option<String> {
         Some(MenuAction::Terminal(Kind)) => return Some(format!("Open {} in the selected folder.", Kind.Label())),
         Some(MenuAction::CurrentTerminal(Kind)) => return Some(format!("Open {} in the folder you are in.", Kind.Label())),
         Some(MenuAction::MoreOptions) => "Show the full Windows right-click menu, including every option installed apps add.",
+        Some(MenuAction::SystemProperties) => "Open the About page in Windows Settings to view device and Windows specifications.",
         Some(MenuAction::CopyDirectory) => "Copy the full path of the folder you are in.",
         Some(MenuAction::ExplorerHere) => "Open this folder in File Explorer.",
         Some(MenuAction::RevealInExplorer) => "Open File Explorer with this item selected.",

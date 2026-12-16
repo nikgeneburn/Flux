@@ -17,6 +17,7 @@ use crate::Services::Config::{Density, ViewMode};
 use crate::Services::Workers::{CancelToken, NewIdentifier, Spawn};
 use Commands::Command;
 use Panes::{LoadState, Tab};
+use std::collections::HashSet;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -285,6 +286,9 @@ impl App {
                     continue;
                 }
                 if ArchiveTouched == Some(true) || Batch.Overflow || Batch.Records.len() > 512 {
+                    if let Some(Root) = &self.Panes[Pane].Tabs[Index].Listing.Root {
+                        self.Media.RefreshDirectory(Root);
+                    }
                     self.Panes[Pane].Tabs[Index].Watch = None;
                     let Focused = {
                         let Tab = &self.Panes[Pane].Tabs[Index];
@@ -297,14 +301,12 @@ impl App {
                     continue;
                 }
                 let Tab = &mut self.Panes[Pane].Tabs[Index];
+                if let Some(Root) = &Tab.Listing.Root {
+                    let Changed: HashSet<PathBuf> = Batch.Records.iter().map(|Record| Root.join(std::ffi::OsString::from_wide(&Record.Name))).collect();
+                    self.Media.DirectoryChanged(Root, &Changed);
+                }
                 for Record in &Batch.Records {
                     Tab.ApplyChange(&Record.Name, Record.Entry.as_ref(), &Visible);
-                    if Record.Entry.is_some() {
-                        let Full = Tab.Listing.Root.as_ref().map(|Root| Root.join(std::ffi::OsString::from_wide(&Record.Name)));
-                        if let Some(Full) = Full {
-                            self.Media.Forget(&Full);
-                        }
-                    }
                 }
                 if Tab.Listing.RemovedCount > 4096 && Tab.Listing.RemovedCount > Tab.Listing.Entries.len() / 2 {
                     let Cursor = Tab.Cursor.map(|Cursor| Tab.Listing.Name(Cursor).to_vec());
@@ -690,10 +692,12 @@ impl App {
             },
             Command::Refresh => {
                 let Index = self.Panes[Pane].Active;
+                if let Some(Root) = self.Panes[Pane].Tabs[Index].Location.DirectoryPath() {
+                    self.Media.RefreshDirectory(Root);
+                }
                 let Focused = self.Tab(Pane).Cursor.map(|Cursor| self.Tab(Pane).Listing.Name(Cursor).to_vec());
                 self.TabMut(Pane).PendingFocus = Focused;
                 self.LoadTab(Pane, Index);
-                self.Media.CancelPending();
             }
             Command::FocusAddress => {
                 let Text = match &self.Tab(Pane).Location {

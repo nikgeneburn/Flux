@@ -80,6 +80,11 @@ impl App {
         if self.FolderSizes.is_none() {
             return;
         }
+        let Changed = Results.iter()
+            .filter(|(Folder, Value)| self.KnownSizes.get(Folder).is_some_and(|Old| Old.FileHash != Value.FileHash))
+            .map(|(Folder, _)| Folder.as_path())
+            .collect();
+        self.Media.FoldersChanged(Changed);
         if self.KnownSizes.len() + Results.len() > KnownLimit {
             self.KnownSizes.clear();
         }

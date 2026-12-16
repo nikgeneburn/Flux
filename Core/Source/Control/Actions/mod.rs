@@ -258,6 +258,13 @@ impl App {
             Notification::Finished { Identifier, Summary } => {
                 self.Operations.retain(|Running| Running.Identifier != Identifier);
                 self.Collisions.retain(|(Owner, _)| *Owner != Identifier);
+                let Folders = Summary.Created.iter()
+                    .chain(&Summary.Removed)
+                    .chain(&Summary.Replaced)
+                    .chain(Summary.Moved.iter().flat_map(|(Source, Destination)| [Source, Destination]))
+                    .filter_map(|Item| Item.parent())
+                    .collect();
+                self.Media.FoldersChanged(Folders);
                 if let Some(Overlay::Prompt(Current)) = &self.Overlay {
                     if matches!(Current.Purpose, PromptPurpose::Collision(Owner) if Owner == Identifier) {
                         self.CloseOverlay();
@@ -491,6 +498,28 @@ impl App {
         let mut Question = Prompt::New("Secure delete", &Message, &["Secure delete", "Cancel"], PromptPurpose::SecureDelete(Items)).Dangerous();
         Question.Default = 1;
         self.ShowPrompt(Question);
+    }
+
+    pub fn OpenSystemProperties(&mut self) {
+        if self.OpeningSystemProperties {
+            return;
+        }
+        self.OpeningSystemProperties = true;
+        let Sink = self.Sink.clone();
+        let Started = crate::Services::Workers::Spawn("System Properties", move || {
+            let Result = crate::Platform::Shell::ShowSystemProperties();
+            Sink.Send(crate::Application::Event::SystemProperties(Result));
+        });
+        if let Err(Error) = Started {
+            self.OnSystemProperties(Err(Error.to_string()));
+        }
+    }
+
+    pub fn OnSystemProperties(&mut self, Result: Result<(), String>) {
+        self.OpeningSystemProperties = false;
+        if let Err(Message) = Result {
+            self.Fail("Could not open system properties", &Message);
+        }
     }
 
     pub fn OfferElevation(&mut self, Folder: PathBuf) {
