@@ -833,6 +833,7 @@ impl App {
             self.DrawPane(0, Area);
             self.ViewAreas[1] = Rect::default();
         }
+        crate::Interface::FileView::DrawExpandedName(self);
         crate::Interface::Overlays::DrawOverlay(self);
         crate::Interface::Overlays::Tips::Draw(self);
     }

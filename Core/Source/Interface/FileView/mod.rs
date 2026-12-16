@@ -2,13 +2,14 @@ pub mod Columns;
 
 use super::Theme::Metrics;
 use super::Widgets::{DrawScrollbar, ScrollbarThumb};
-use super::{Align, Fit, Hit, Rect, Style};
+use super::{Align, Fit, Hit, NameLayout, Rect, Style};
 use super::Widgets::Motion::Channel;
 use crate::Application::{App, DragState, Focus};
 use crate::Control::Panes::{LoadState, Tab};
 use crate::FileSystem::{AttributeHidden, FlagSelected, Location};
 use crate::FileSystem::Sorting::SortKey;
 use crate::Services::Config::{ColumnKind, ColumnSetting, ViewMode};
+use std::rc::Rc;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP};
 
 #[derive(Clone, Copy, Debug)]
@@ -95,6 +96,10 @@ impl Geometry {
         Rect { Left: self.Content.Left + Local.Left - DeltaX, Top: self.Content.Top + Local.Top - DeltaY, Right: self.Content.Left + Local.Right - DeltaX, Bottom: self.Content.Top + Local.Bottom - DeltaY }
     }
 
+    fn NameLeft(&self, Label: Rect, Width: f32) -> f32 {
+        if matches!(self.Mode, ViewMode::Grid | ViewMode::Thumbnails) { Label.Left + (Label.Width() - Width) / 2.0 } else { Label.Left }
+    }
+
     pub fn VisibleRange(&self, Scroll: f32) -> (usize, usize) {
         if self.Count == 0 {
             return (0, 0);
@@ -149,6 +154,85 @@ fn GeometryOf(App: &App, Pane: usize) -> Geometry {
     Compute(App.Tab(Pane), App.ViewAreas[Pane], &App.Theme.Sizes)
 }
 
+struct ExpandedName {
+    Area: Rect,
+    Position: usize,
+    Index: u32,
+    Layout: Rc<NameLayout>,
+}
+
+#[derive(Default)]
+pub struct NameHits {
+    Token: u64,
+    Label: Rect,
+    Expanded: Option<ExpandedName>,
+}
+
+impl NameHits {
+    fn LabelAt(&self, Item: Rect) -> Rect {
+        Rect::New(Item.Left + self.Label.Left, Item.Top + self.Label.Top, self.Label.Width(), self.Label.Height())
+    }
+
+    fn ExpandedAt(&self, Tab: &Tab, X: f32, Y: f32) -> Option<usize> {
+        let Name = self.Expanded.as_ref()?;
+        (self.Token == Tab.Token && Name.Area.Contains(X, Y) && Tab.Order.get(Name.Position) == Some(&Name.Index)).then_some(Name.Position)
+    }
+}
+
+fn NameLabel(Shape: &Geometry, Sizes: &Metrics, Columns: &[ColumnSetting]) -> Rect {
+    let Item = Shape.ItemLocal(0);
+    match Shape.Mode {
+        ViewMode::Details => {
+            let mut X = 0.0;
+            for Column in Columns {
+                if Column.Kind == ColumnKind::Name {
+                    return Rect::New(X + 31.0, 0.0, Column.Width - 37.0, Item.Height());
+                }
+                X += Column.Width;
+            }
+            Rect::default()
+        }
+        ViewMode::List => Rect::New(28.0, 0.0, Item.Width() - 32.0, Item.Height()),
+        ViewMode::Grid | ViewMode::Thumbnails => {
+            let Height = Sizes.FontSize * 1.5 + 4.0;
+            Rect::New(4.0, Item.Height() - Height - 2.0, Item.Width() - 8.0, Height)
+        }
+    }
+}
+
+pub fn NameTip(App: &App, Pane: u8) -> Option<Hit> {
+    if App.Overlay.is_some() || App.Rename.is_some() || !matches!(App.Pointer.Drag, DragState::Idle) {
+        return None;
+    }
+    let Tab = App.Tab(Pane as usize);
+    let Names = &App.Hits.Names[Pane as usize];
+    if Names.Token != Tab.Token || (!Tab.Listing.Drives.is_empty() && Tab.Listing.Root.is_none()) {
+        return None;
+    }
+    let (X, Y) = (App.Pointer.X, App.Pointer.Y);
+    let Shape = GeometryOf(App, Pane as usize);
+    let (LocalX, LocalY) = ToContent(App, Pane as usize, X, Y);
+    let Position = Shape.PositionAt(LocalX, LocalY)?;
+    let Index = Tab.Order[Position];
+    if Names.Expanded.as_ref().is_some_and(|Name| Name.Index == Index || Name.Area.Contains(X, Y)) {
+        return None;
+    }
+    let Item = Shape.ToWindow(Shape.ItemLocal(Position), Tab.Scroll.Offset, Tab.ScrollX);
+    let Label = Names.LabelAt(Item);
+    if !Label.Contains(X, Y) {
+        return None;
+    }
+    let Width = App.Draw.HoveredName.borrow_mut().Measure(&App.Draw, Tab.Listing.Name(Index));
+    if Width <= Label.Width() {
+        let Left = Shape.NameLeft(Label, Width);
+        let Right = Left + Width;
+        if X < Left || X >= Right || (Left >= Shape.Content.Left && Right <= Shape.Content.Right) {
+            return None;
+        }
+    }
+    Some(Hit::FileName { Pane, Token: Tab.Token, Index })
+}
+
 pub fn Reveal(Item: &mut Tab, Area: Rect, Sizes: &Metrics, Position: usize) {
     let Shape = Compute(Item, Area, Sizes);
     let Local = Shape.ItemLocal(Position);
@@ -183,6 +267,9 @@ pub fn ToContent(App: &App, Pane: usize, X: f32, Y: f32) -> (f32, f32) {
 }
 
 pub fn HitItem(App: &App, Pane: usize, X: f32, Y: f32) -> Option<usize> {
+    if let Some(Position) = App.Hits.Names[Pane].ExpandedAt(App.Tab(Pane), X, Y) {
+        return Some(Position);
+    }
     let Shape = GeometryOf(App, Pane);
     if !Shape.Content.Contains(X, Y) {
         return None;
@@ -371,6 +458,67 @@ fn EmptyMessage(Item: &Tab) -> Option<(String, bool)> {
     }
 }
 
+fn ExpandName(App: &App, Pane: usize, Shape: &Geometry, First: usize, Last: usize) -> Option<ExpandedName> {
+    let Tab = App.Tab(Pane);
+    let Index = Tab.Cursor?;
+    if Tab.SelectedCount != 1 || !Tab.IsSelected(Index) {
+        return None;
+    }
+    let Position = First + Tab.Order[First..Last].iter().position(|&Item| Item == Index)?;
+    let Item = Shape.ToWindow(Shape.ItemLocal(Position), Tab.Scroll.Offset, Tab.ScrollX);
+    let Label = App.Hits.Names[Pane].LabelAt(Item);
+    if Label.Width() <= 0.0 || !Item.Intersects(&Shape.Content) {
+        return None;
+    }
+    let mut Bounds = Shape.Content.Inset(2.0, 2.0);
+    if Shape.Extent > Shape.Viewport() {
+        if Shape.Horizontal {
+            Bounds.Bottom -= 6.0;
+        } else {
+            Bounds.Right -= App.Theme.Sizes.ScrollbarWidth;
+        }
+    }
+    if Bounds.Width() <= 9.0 || Bounds.Height() <= 4.0 {
+        return None;
+    }
+    let mut Name = App.Draw.SelectedName.borrow_mut();
+    let Measured = Name.Measure(&App.Draw, Tab.Listing.Name(Index));
+    let Centered = matches!(Shape.Mode, ViewMode::Grid | ViewMode::Thumbnails);
+    let TextLeft = Shape.NameLeft(Label, Measured);
+    if Measured <= Label.Width() && TextLeft >= Bounds.Left && TextLeft + Measured <= Bounds.Right {
+        return None;
+    }
+    let Preferred = if Centered { Label.Width().max((Measured / 3.0).ceil().min(320.0)) } else { Measured.ceil() + 2.0 };
+    let mut Layout = Name.Layout(&App.Draw, Preferred, Bounds.Width() - 8.0, Bounds.Height() - 4.0, Centered)?;
+    if Layout.Height + 4.0 > Bounds.Height() {
+        Bounds.Left = 4.0;
+        Bounds.Right = App.Width - 4.0;
+        Layout = Name.Layout(&App.Draw, Preferred.max(320.0), Bounds.Width() - 8.0, Bounds.Height() - 4.0, Centered)?;
+    }
+    let Height = (Layout.Height + 4.0).max(Label.Height()).min(Bounds.Height());
+    let Left = Shape.NameLeft(Label, Layout.Width);
+    let X = (Left - 4.0).min(Bounds.Right - Layout.Width - 8.0).max(Bounds.Left);
+    let Y = Label.Top.min(Bounds.Bottom - Height).max(Bounds.Top);
+    let Area = Rect::New(X, Y, Layout.Width + 8.0, Height);
+    Some(ExpandedName { Area, Position, Index, Layout })
+}
+
+pub fn DrawExpandedName(App: &mut App) {
+    let Pane = App.ActivePane;
+    let Some(Name) = &App.Hits.Names[Pane].Expanded else { return };
+    let Area = Name.Area;
+    let Colors = &App.Theme.Colors;
+    let Radius = App.Theme.Sizes.Radius;
+    let Faded = App.Tab(Pane).Listing.Entries[Name.Index as usize].Attributes & AttributeHidden != 0;
+    let TextColor = if Faded { Colors.TextMuted } else { Colors.Text };
+    App.Draw.FillRounded(Area, Radius, Colors.Background);
+    App.Draw.FillRounded(Area, Radius, Colors.Selection);
+    App.Draw.StrokeRounded(Area, Radius, Colors.Accent.WithAlpha(0.5), 1.0);
+    let Top = Area.Top + ((Area.Height() - Name.Layout.Height) / 2.0).max(0.0);
+    App.Draw.DrawName(&Name.Layout, Area.Left + 4.0, Top, TextColor);
+    App.Hits.Push(Area, Hit::List { Pane: Pane as u8 });
+}
+
 pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
     let Sizes = App.Theme.Sizes.clone();
     let Colors = App.Theme.Colors.clone();
@@ -393,6 +541,15 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
     }
     let Focused = App.Focus == Focus::List && App.ActivePane == Pane && App.Active;
     let SelectionColor = if Focused || App.Focus == Focus::Rename { Colors.Selection } else { Colors.SelectionInactive };
+    let DriveListing = !App.Tab(Pane).Listing.Drives.is_empty() && App.Tab(Pane).Listing.Root.is_none();
+    let Visible = if Shape.Mode == ViewMode::Details { VisibleColumns(App, Pane) } else { Vec::new() };
+    let (Scroll, ScrollX) = (App.Tab(Pane).Scroll.Offset, App.Tab(Pane).ScrollX);
+    let (First, Last) = Shape.VisibleRange(Scroll);
+    let RenameIndex = App.Rename.as_ref().filter(|State| State.Pane == Pane && State.TabIdentifier == App.Tab(Pane).Identifier).map(|State| State.Index);
+    App.Hits.Names[Pane] = NameHits { Token: App.Tab(Pane).Token, Label: NameLabel(&Shape, &Sizes, &Visible), Expanded: None };
+    if Focused && !DriveListing && RenameIndex.is_none() {
+        App.Hits.Names[Pane].Expanded = ExpandName(App, Pane, &Shape, First, Last);
+    }
     let Hovered = if matches!(App.Pointer.Drag, DragState::Idle) && Shape.Content.Contains(App.Pointer.X, App.Pointer.Y) && App.Overlay.is_none() {
         HitItem(App, Pane, App.Pointer.X, App.Pointer.Y)
     } else {
@@ -400,18 +557,14 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
     };
     let HoverKey = Hovered.map(|Position| Position as u64 + 1).unwrap_or(0) ^ (App.Tab(Pane).Identifier << 40);
     let HoverFade = App.Motion.Watch(Channel::Hover(Pane), HoverKey, 120, true);
-    let DriveListing = !App.Tab(Pane).Listing.Drives.is_empty() && App.Tab(Pane).Listing.Root.is_none();
     let DropTarget = match App.DropHover {
         Some(crate::Application::DropHover::List { Pane: Over, Target }) if Over == Pane => Some(Target),
         _ => None,
     };
-    let Visible = if Shape.Mode == ViewMode::Details { Columns::Visible(&App.Settings.Columns, matches!(App.Tab(Pane).Location, Location::Search { .. } | Location::Results { .. })) } else { Vec::new() };
     let Scale = App.Scale();
-    let (Scroll, ScrollX) = (App.Tab(Pane).Scroll.Offset, App.Tab(Pane).ScrollX);
-    let (First, Last) = Shape.VisibleRange(Scroll);
-    let RenameIndex = App.Rename.as_ref().filter(|State| State.Pane == Pane && State.TabIdentifier == App.Tab(Pane).Identifier).map(|State| State.Index);
     let mut Text = String::with_capacity(128);
     let mut RenameArea: Option<Rect> = None;
+    let Alignment = if matches!(Shape.Mode, ViewMode::Grid | ViewMode::Thumbnails) { Align::Center } else { Align::Left };
     App.Draw.PushClip(Shape.Content);
     for Position in First..Last {
         let Index = App.Tab(Pane).Order[Position];
@@ -438,6 +591,7 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
         }
         let TextColor = if Faded { Colors.TextMuted } else { Colors.Text };
         let IconOpacity = if Faded { 0.55 } else { 1.0 };
+        let Label = App.Hits.Names[Pane].LabelAt(Area);
         match Shape.Mode {
             ViewMode::Details => {
                 let mut X = Shape.Content.Left - ScrollX;
@@ -450,13 +604,9 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
                     if Column.Kind == ColumnKind::Name {
                         let IconArea = Rect::New(Cell.Left + 8.0, Cell.Top + (Cell.Height() - 16.0) / 2.0, 16.0, 16.0);
                         DrawIcon(App, Pane, Index, IconArea, (16.0 * Scale) as u32, IconOpacity);
-                        let NameArea = Rect { Left: IconArea.Right + 7.0, Right: Cell.Right - 6.0, ..Cell };
                         if RenameIndex == Some(Index) {
-                            RenameArea = Some(Rect { Left: NameArea.Left - 4.0, Top: Cell.Top + 1.0, Right: NameArea.Right.max(NameArea.Left + 160.0), Bottom: Cell.Bottom - 1.0 });
-                            continue;
+                            RenameArea = Some(Rect { Left: Label.Left - 4.0, Top: Cell.Top + 1.0, Right: Label.Right.max(Label.Left + 160.0), Bottom: Cell.Bottom - 1.0 });
                         }
-                        Columns::CellText(&mut Text, &App.Tab(Pane).Listing, Index, Column.Kind);
-                        App.Draw.Label(&Text, Style::Body, NameArea, TextColor, Align::Left);
                     } else {
                         Columns::CellText(&mut Text, &App.Tab(Pane).Listing, Index, Column.Kind);
                         let Alignment = if Column.Kind.RightAligned() { Align::Right } else { Align::Left };
@@ -473,17 +623,12 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
             ViewMode::List => {
                 let IconArea = Rect::New(Area.Left + 6.0, Area.Top + (Area.Height() - 16.0) / 2.0, 16.0, 16.0);
                 DrawIcon(App, Pane, Index, IconArea, (16.0 * Scale) as u32, IconOpacity);
-                let NameArea = Rect { Left: IconArea.Right + 6.0, Right: Area.Right - 4.0, ..Area };
                 if RenameIndex == Some(Index) {
-                    RenameArea = Some(Rect { Left: NameArea.Left - 4.0, ..NameArea });
-                    continue;
+                    RenameArea = Some(Rect { Left: Label.Left - 4.0, ..Label });
                 }
-                Columns::CellText(&mut Text, &App.Tab(Pane).Listing, Index, ColumnKind::Name);
-                App.Draw.Label(&Text, Style::Body, NameArea, TextColor, Align::Left);
             }
             ViewMode::Grid | ViewMode::Thumbnails => {
-                let LabelHeight = Sizes.FontSize * 1.5 + 4.0;
-                let Visual = Rect { Bottom: Area.Bottom - LabelHeight - 2.0, ..Area }.Inset(6.0, 6.0);
+                let Visual = Rect { Bottom: Label.Top, ..Area }.Inset(6.0, 6.0);
                 if Shape.Mode == ViewMode::Grid {
                     let IconArea = Rect::New(Visual.Left + (Visual.Width() - 48.0) / 2.0, Visual.Top + (Visual.Height() - 48.0) / 2.0, 48.0, 48.0);
                     DrawIcon(App, Pane, Index, IconArea, (48.0 * Scale) as u32, IconOpacity);
@@ -502,20 +647,25 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
                         }
                     }
                 }
-                let LabelArea = Rect::New(Area.Left + 4.0, Area.Bottom - LabelHeight - 2.0, Area.Width() - 8.0, LabelHeight);
                 if DriveListing {
                     if let Some(Drive) = App.Tab(Pane).Listing.Drives.get(Index as usize).filter(|Drive| Drive.Total > 0) {
-                        let Bar = Rect::New(Area.Left + 12.0, LabelArea.Top - 6.0, Area.Width() - 24.0, 5.0);
+                        let Bar = Rect::New(Area.Left + 12.0, Label.Top - 6.0, Area.Width() - 24.0, 5.0);
                         App.Draw.UsageBar(Bar, 1.0 - Drive.Free as f32 / Drive.Total as f32, Colors.Border);
                     }
                 }
                 if RenameIndex == Some(Index) {
-                    RenameArea = Some(Rect { Left: LabelArea.Left - 20.0, Right: LabelArea.Right + 20.0, ..LabelArea });
-                    continue;
+                    RenameArea = Some(Rect { Left: Label.Left - 20.0, Right: Label.Right + 20.0, ..Label });
                 }
-                Columns::CellText(&mut Text, &App.Tab(Pane).Listing, Index, ColumnKind::Name);
-                App.Draw.Label(&Text, Style::Body, LabelArea, TextColor, Align::Center);
             }
+        }
+        if RenameIndex == Some(Index) || (IsCursor && App.Hits.Names[Pane].Expanded.is_some()) || !Label.Intersects(&Shape.Content) {
+            continue;
+        }
+        if DriveListing {
+            Columns::CellText(&mut Text, &App.Tab(Pane).Listing, Index, ColumnKind::Name);
+            App.Draw.Label(&Text, Style::Body, Label, TextColor, Alignment);
+        } else {
+            App.Draw.Text(App.Tab(Pane).Listing.Name(Index), Style::Body, Label, TextColor, Alignment);
         }
     }
     if let DragState::Rubber { Pane: RubberPane, StartX, StartY, X, Y, .. } = &App.Pointer.Drag {
