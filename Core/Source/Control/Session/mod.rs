@@ -1,3 +1,4 @@
+mod Lifecycle;
 pub mod Undo;
 
 use crate::FileSystem::{Location, SamePath};
