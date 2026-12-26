@@ -74,6 +74,14 @@ impl Geometry {
         (self.Extent - self.Viewport()).max(0.0)
     }
 
+    fn VerticalTrack(&self, Sizes: &Metrics) -> Option<Rect> {
+        if self.Horizontal {
+            return None;
+        }
+        let Width = Sizes.ScrollbarWidth.min(self.Content.Width());
+        Some(Rect::New(self.Content.Right - Width, self.Content.Top + 2.0, Width, self.Content.Height() - 4.0))
+    }
+
     pub fn ItemLocal(&self, Position: usize) -> Rect {
         match self.Mode {
             ViewMode::Details => Rect::New(0.0, Position as f32 * self.ItemHeight, self.ItemWidth, self.ItemHeight),
@@ -261,11 +269,7 @@ pub fn Extents(App: &App, Pane: usize) -> (f32, f32) {
 }
 
 pub fn TrackArea(App: &App, Pane: usize) -> Option<Rect> {
-    let Shape = GeometryOf(App, Pane);
-    if Shape.Horizontal {
-        return None;
-    }
-    Some(Rect::New(Shape.Content.Right - App.Theme.Sizes.ScrollbarWidth, Shape.Content.Top + 2.0, App.Theme.Sizes.ScrollbarWidth, Shape.Content.Height() - 4.0))
+    GeometryOf(App, Pane).VerticalTrack(&App.Theme.Sizes)
 }
 
 pub fn ScrollBy(App: &mut App, Pane: usize, Delta: f32, Immediate: bool) {
@@ -391,9 +395,12 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
         }
         App.Draw.Label(&Message, Style::Body, Box, if Error { Colors.Danger } else { Colors.TextMuted }, Align::Center);
     }
+    let (Scroll, ScrollX) = (App.Tab(Pane).Scroll.Offset, App.Tab(Pane).ScrollX);
+    let Track = Shape.VerticalTrack(&Sizes).filter(|Track| ScrollbarThumb(*Track, Scroll, Shape.Extent, Shape.Viewport()).is_some());
+    let Rows = Rect { Right: Track.map_or(Shape.Content.Right, |Track| Track.Left), ..Shape.Content };
     let Focused = App.Focus == Focus::List && App.ActivePane == Pane && App.Active;
     let SelectionColor = if Focused || App.Focus == Focus::Rename { Colors.Selection } else { Colors.SelectionInactive };
-    let Hovered = if matches!(App.Pointer.Drag, DragState::Idle) && Shape.Content.Contains(App.Pointer.X, App.Pointer.Y) && App.Overlay.is_none() {
+    let Hovered = if matches!(App.Pointer.Drag, DragState::Idle) && Rows.Contains(App.Pointer.X, App.Pointer.Y) && App.Overlay.is_none() {
         HitItem(App, Pane, App.Pointer.X, App.Pointer.Y)
     } else {
         None
@@ -407,7 +414,6 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
     };
     let Visible = if Shape.Mode == ViewMode::Details { Columns::Visible(&App.Settings.Columns, matches!(App.Tab(Pane).Location, Location::Search { .. } | Location::Results { .. })) } else { Vec::new() };
     let Scale = App.Scale();
-    let (Scroll, ScrollX) = (App.Tab(Pane).Scroll.Offset, App.Tab(Pane).ScrollX);
     let (First, Last) = Shape.VisibleRange(Scroll);
     let RenameIndex = App.Rename.as_ref().filter(|State| State.Pane == Pane && State.TabIdentifier == App.Tab(Pane).Identifier).map(|State| State.Index);
     let mut Text = String::with_capacity(128);
@@ -417,7 +423,7 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
         let Index = App.Tab(Pane).Order[Position];
         let Item = App.Tab(Pane).Listing.Entries[Index as usize];
         let Area = Shape.ToWindow(Shape.ItemLocal(Position), Scroll, ScrollX);
-        let Row = if Shape.Mode == ViewMode::Details { Rect { Left: Shape.Content.Left, Right: Shape.Content.Right, ..Area } } else { Area };
+        let Row = if Shape.Mode == ViewMode::Details { Rect { Left: Rows.Left, Right: Rows.Right, ..Area } } else { Area };
         let Selected = Item.Flags & FlagSelected != 0;
         let IsCursor = App.Tab(Pane).Cursor == Some(Index);
         let Faded = Item.Attributes & AttributeHidden != 0;
@@ -559,15 +565,12 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
             let Left = Track.Left + (Track.Width() - Width) * (Scroll / Shape.MaxScroll().max(1.0));
             App.Draw.FillRounded(Rect::New(Left, Track.Top, Width, 4.0), 2.0, Colors.TextMuted.WithAlpha(0.35));
         }
-    } else if let Some(Track) = TrackArea(App, Pane) {
+    } else if let Some(Track) = Track {
         let Active = matches!(App.Pointer.Hover, Hit::ScrollThumb { Pane: Over } | Hit::ScrollTrack { Pane: Over } if Over as usize == Pane)
             || matches!(App.Pointer.Drag, DragState::Thumb { Pane: Over, .. } if Over == Pane);
-        if ScrollbarThumb(Track, Scroll, Shape.Extent, Shape.Viewport()).is_some() {
-            App.Hits.Push(Track, Hit::ScrollTrack { Pane: Pane as u8 });
-            let Look = App.Theme.clone();
-            if let Some(Thumb) = DrawScrollbar(&App.Draw, &Look, Track, Scroll, Shape.Extent, Shape.Viewport(), Active) {
-                App.Hits.Push(Thumb, Hit::ScrollThumb { Pane: Pane as u8 });
-            }
+        App.Hits.Push(Track, Hit::ScrollTrack { Pane: Pane as u8 });
+        if let Some(Thumb) = DrawScrollbar(&App.Draw, &App.Theme, Track, Scroll, Shape.Extent, Shape.Viewport(), Active) {
+            App.Hits.Push(Thumb, Hit::ScrollThumb { Pane: Pane as u8 });
         }
     }
 }
