@@ -1,0 +1,12 @@
+Flux ships the unmodified x64 7z.dll from 7-Zip 26.06 by Igor Pavlov.
+Upstream release: https://github.com/ip7z/7zip/releases/tag/26.06
+Binary distribution: https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe
+Installer SHA-256: 9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec
+7z.dll SHA-256: 500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e
+Corresponding source: 7z2606-src.tar.xz in this directory, also available at
+https://github.com/ip7z/7zip/releases/download/26.06/7z2606-src.tar.xz
+Source archive SHA-256: a4e374c8f864f51df48c2cfd0e1413ec3b2ea030deae852d6a655402ebb61ac4
+
+7z.dll is a separately loaded library. See License.txt for its LGPL, BSD and
+unRAR terms and COPYING.txt for the full LGPL 2.1 text. The unRAR code is
+used for decompression only. The corresponding source includes build files.

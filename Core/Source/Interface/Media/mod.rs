@@ -188,6 +188,9 @@ impl Media {
     }
 
     fn NeedsPerFileIcon(Data: &Listing, Index: u32) -> bool {
+        if Data.Archive.is_some() {
+            return false;
+        }
         let Item = &Data.Entries[Index as usize];
         if Data.Root.is_none() && Data.Drives.len() == Data.Entries.len() && !Data.Drives.is_empty() {
             return true;

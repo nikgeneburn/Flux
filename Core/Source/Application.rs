@@ -1,6 +1,18 @@
 #[cfg(test)]
 #[path = "Interface/Overlays/Tips/WindowTest.rs"]
 pub(crate) mod TooltipWindowTest;
+#[cfg(test)]
+#[path = "Control/Actions/FileLocks/Window.rs"]
+mod FileLockWindowTest;
+#[cfg(test)]
+#[path = "../Tests/Archive/Window.rs"]
+mod ArchiveWindowTest;
+#[cfg(test)]
+#[path = "Control/Actions/ArchiveWizard/Window/mod.rs"]
+mod ArchiveDialogWindowTest;
+#[cfg(test)]
+#[path = "Control/Actions/Archives/Tests/Window.rs"]
+mod ArchiveTransferWindowTest;
 
 use crate::Control::Commands::Keymap;
 use crate::Control::Panes::{Pane, Tab, Visibility};
@@ -38,6 +50,8 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub enum Event {
+    Archive(crate::Control::Actions::Archives::ArchiveEvent),
+    Address { Owner: u64, Request: u64, Target: PathBuf, Selection: Result<Option<Vec<u16>>, ()> },
     ListingPartial { Token: u64, Chunk: Listing },
     ListingLoaded { Token: u64, Result: Result<(Listing, Vec<u32>), u32>, Elapsed: Duration },
     SearchBatch { Token: u64, Chunk: Listing },
@@ -45,6 +59,7 @@ pub enum Event {
     DirectoryChanged(ChangeBatch),
     Media(MediaResult),
     Operation(Notification),
+    FileLocks { Token: u64, Text: String },
     FreeSpace { Directory: PathBuf, Value: Option<(u64, u64)> },
     Completions { Pane: usize, Token: u64, Items: Vec<String> },
     TreeChildren { Directory: PathBuf, Children: Result<Vec<OsString>, u32> },
@@ -96,9 +111,9 @@ pub enum Deferred {
     Open(PathBuf),
     RunAs(PathBuf),
     PickModuleFolder,
+    ExtractFolder(u64, crate::Control::Actions::Archives::Extraction),
     TestCrash,
     PasteShell(PathBuf),
-    DropShell { Sources: Vec<PathBuf>, Destination: PathBuf, Moving: bool },
 }
 
 pub struct Notice {
@@ -143,8 +158,9 @@ pub struct App {
     pub Queue: EventQueue,
     pub Watcher: Option<Watcher>,
     pub Operations: Vec<Operation>,
+    pub Archives: crate::Control::Actions::Archives::ArchiveState,
     pub Purposes: HashMap<u64, Purpose>,
-    pub Collisions: VecDeque<(u64, crate::FileSystem::Operations::CollisionQuery)>,
+    pub OperationPrompts: VecDeque<crate::Interface::Overlays::Prompt>,
     pub Undo: UndoStack,
     pub Modules: ModuleHost,
     pub ShellMenus: Option<crate::Platform::Menus::Extensions::ShellMenus>,
@@ -279,21 +295,13 @@ fn RunDeferred(Window: HWND) {
                         WithApp(|App| App.InstallModuleFrom(&Folder));
                     }
                 }
+                Deferred::ExtractFolder(Owner, Request) => Request.PickDestination(Window, Owner),
                 Deferred::TestCrash => crate::Services::Diagnostics::TriggerTestCrash(),
                 Deferred::PasteShell(Directory) => {
                     let Result = Platform::Clipboard::PasteShell(Window, &Directory);
                     WithApp(|App| {
                         if let Err(Message) = Result {
                             App.Fail("Paste failed", &Message);
-                        }
-                        App.ReloadArchives(None);
-                    });
-                }
-                Deferred::DropShell { Sources, Destination, Moving } => {
-                    let Result = Platform::Clipboard::DropFiles(Window, &Sources, &Destination, Moving);
-                    WithApp(|App| {
-                        if let Err(Message) = Result {
-                            App.Fail(if Moving { "Move failed" } else { "Copy failed" }, &Message);
                         }
                         App.ReloadArchives(None);
                     });
@@ -408,8 +416,9 @@ impl App {
             Queue,
             Watcher,
             Operations: Vec::new(),
+            Archives: Default::default(),
             Purposes: HashMap::new(),
-            Collisions: VecDeque::new(),
+            OperationPrompts: VecDeque::new(),
             Undo: UndoStack::default(),
             Modules,
             ShellMenus: None,
@@ -669,7 +678,7 @@ impl App {
                 if !self.Active && self.Bench.is_none() && self.Operations.is_empty()
                     && (self.Session.ActivePane != self.ActivePane || (0..2).any(|Pane| {
                         self.Session.ActiveTabs[Pane] != self.Panes[Pane].Active
-                            || self.Panes[Pane].Tabs.iter().map(|Tab| &Tab.Location).ne(&self.Session.Tabs[Pane])
+                            || self.Panes[Pane].Tabs.iter().map(Tab::SessionLocation).ne(self.Session.Tabs[Pane].iter().map(std::borrow::Cow::Borrowed))
                     }))
                 {
                     let _ = self.StoreSession();
@@ -863,11 +872,14 @@ impl App {
         match Item {
             Event::ListingPartial { Token, Chunk } => self.OnListingPartial(Token, Chunk),
             Event::ListingLoaded { Token, Result, Elapsed } => self.OnListingLoaded(Token, Result, Elapsed),
+            Event::Archive(Update) => self.OnArchiveEvent(Update),
+            Event::Address { Owner, Request, Target, Selection } => self.AcceptAddress(Owner, Request, Target, Selection),
             Event::SearchBatch { Token, Chunk } => self.OnSearchBatch(Token, Chunk),
             Event::SearchDone { Token, Statistics } => self.OnSearchDone(Token, Statistics),
             Event::DirectoryChanged(Batch) => self.OnDirectoryChanged(Batch),
             Event::Media(Result) => self.Media.Accept(Result, &self.Draw),
             Event::Operation(Update) => self.OnOperation(Update),
+            Event::FileLocks { Token, Text } => self.OnFileLocks(Token, Text),
             Event::FreeSpace { Directory, Value } => {
                 self.Sidebar.AcceptSpace(&Directory, Value);
                 for Pane in &mut self.Panes {
@@ -893,7 +905,7 @@ impl App {
             Event::FolderSizes(Results) => self.AcceptFolderSizes(Results),
             Event::Update(Outcome) => self.OnUpdate(Outcome),
             Event::Elevation(Ok(Some(Permit))) => {
-                if !self.Operations.is_empty() || self.Updating || !self.Modules.Running().is_empty() {
+                if !self.Operations.is_empty() || self.Archives.Busy() || self.Updating || !self.Modules.Running().is_empty() {
                     self.Inform("Restart canceled because work is still running. Your window is still open.");
                 } else if let Err(Message) = self.StoreState().map_err(|Error| Error.to_string()).and_then(|()| Permit.Accept()) {
                     self.Fail("Could not transfer the session", &Message);
@@ -929,6 +941,9 @@ impl App {
     }
 
     fn CloseWindow(&mut self) {
+        if !self.StopArchiveWrites() {
+            return;
+        }
         if let Some(Service) = &self.FolderSizes {
             Service.Shutdown();
         }
@@ -962,7 +977,7 @@ impl App {
 
     fn StoreSession(&mut self) -> std::io::Result<()> {
         for Pane in 0..2 {
-            self.Session.Tabs[Pane] = self.Panes[Pane].Tabs.iter().map(|Tab| Tab.Location.clone()).collect();
+            self.Session.Tabs[Pane] = self.Panes[Pane].Tabs.iter().map(|Tab| Tab.SessionLocation().into_owned()).collect();
             self.Session.ActiveTabs[Pane] = self.Panes[Pane].Active;
         }
         self.Session.ActivePane = self.ActivePane;

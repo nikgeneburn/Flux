@@ -3,6 +3,7 @@ pub mod Menu;
 pub mod Tips;
 
 use super::Widgets::{EditOutcome, LineEdit};
+use super::Widgets::PromptInput::PromptInput;
 use super::{Align, Hit, Rect, Style};
 use super::Widgets::Motion::Channel;
 use crate::Application::{App, Focus};
@@ -47,7 +48,10 @@ pub enum PromptPurpose {
     DeletePermanently(Vec<PathBuf>),
     SecureDelete(Vec<PathBuf>),
     Elevate(PathBuf),
+    FileLocks(crate::Control::Actions::FileLocks::LockPrompt),
     Collision(u64),
+    ArchivePassword(u64),
+    ArchiveCreate(crate::Control::Actions::ArchiveWizard::Step),
     ModuleArgument(u32),
     ApproveModule(usize),
     TestCrash,
@@ -58,7 +62,7 @@ pub enum PromptPurpose {
 pub struct Prompt {
     pub Title: String,
     pub Message: String,
-    pub Input: Option<LineEdit>,
+    pub Input: Option<PromptInput>,
     pub Buttons: Vec<String>,
     pub Default: usize,
     pub Toggle: Option<(String, bool)>,
@@ -96,10 +100,12 @@ impl Prompt {
     }
 
     pub fn WithInput(mut self, Initial: &str) -> Prompt {
-        let mut Edit = LineEdit::New();
-        Edit.SetText(Initial);
-        Edit.SelectAll();
-        self.Input = Some(Edit);
+        self.Input = Some(PromptInput::Plain(Initial));
+        self
+    }
+
+    pub fn WithPassword(mut self) -> Prompt {
+        self.Input = Some(PromptInput::Masked());
         self
     }
 
@@ -125,7 +131,14 @@ impl Palette {
         let mut Output = Vec::new();
         match self.Mode {
             PaletteMode::Commands => {
+                let Tab = App.Tab(App.ActivePane);
+                let Native = Tab.NativeArchive();
+                let Editable = Native && Tab.ArchiveEditable();
                 for Entry in Builtins {
+                    if Native && (matches!(Entry.Item, Command::OpenWith | Command::RunAsAdministrator | Command::OpenTerminal | Command::InspectFileLocks | Command::Properties | Command::CalculateSize | Command::SecureDelete | Command::Compress)
+                        || (!Editable && matches!(Entry.Item, Command::Rename | Command::Delete | Command::DeletePermanently | Command::Cut | Command::Paste | Command::MoveToOtherPane | Command::NewFile | Command::NewFolder))) {
+                        continue;
+                    }
                     Output.push(PaletteItem {
                         Title: Entry.Title.to_string(),
                         Detail: Entry.Identifier.to_string(),
@@ -133,6 +146,9 @@ impl Palette {
                         Action: PaletteAction::Run(Entry.Item),
                         Score: 0,
                     });
+                }
+                if Native {
+                    return Output;
                 }
                 for (Index, Item) in App.Modules.Commands() {
                     Output.push(PaletteItem {
@@ -245,6 +261,7 @@ fn RunPaletteItem(App: &mut App, Index: usize) {
             App.Navigate(Pane, Target);
         }
     }
+    App.NextOperationPrompt();
     App.Invalidate();
 }
 
@@ -356,7 +373,9 @@ pub fn OverlayKey(App: &mut App, Key: u16, Control: bool, Shift: bool) -> bool {
         }
         Some(Overlay::Prompt(State)) => {
             let Count = State.Buttons.len();
-            if Key == VK_LEFT.0 && State.Input.is_none() {
+            if Control && Key == 0x20 && let Some((_, Value)) = &mut State.Toggle {
+                *Value = !*Value;
+            } else if Key == VK_LEFT.0 && State.Input.is_none() {
                 State.Default = State.Default.saturating_sub(1);
             } else if Key == VK_RIGHT.0 && State.Input.is_none() {
                 State.Default = (State.Default + 1).min(Count.saturating_sub(1));
@@ -440,7 +459,7 @@ pub fn OverlayClick(App: &mut App, Target: Hit, Area: Rect, X: f32, Shift: bool)
         (Some(Overlay::Palette(State)), Hit::PaletteInput) => State.Input.ClickAt(&App.Draw, Area, X, Shift),
         (Some(Overlay::Prompt(State)), Hit::PromptInput) => {
             if let Some(Edit) = &mut State.Input {
-                Edit.ClickAt(&App.Draw, Area, X, Shift);
+                Edit.View.ClickAt(&App.Draw, Area, X, Shift);
             }
         }
         _ => {}
@@ -579,7 +598,7 @@ fn DrawPrompt(App: &mut App, Window: Rect) {
     let mut Y = MessageArea.Bottom + 10.0;
     if let Some(Edit) = &mut State.Input {
         let Field = Rect::New(Box.Left + 20.0, Y, Box.Width() - 40.0, 30.0);
-        Edit.Draw(&mut App.Draw, &Look, Field, true, "");
+        Edit.View.Draw(&mut App.Draw, &Look, Field, true, "");
         App.Hits.Push(Field, Hit::PromptInput);
         Y += InputHeight;
     }

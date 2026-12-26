@@ -75,6 +75,7 @@ pub fn ForCommand(Item: Command) -> &'static str {
         Command::OpenWith => "Choose which app opens this file.",
         Command::RunAsAdministrator => "Run the selected program with administrator rights. Windows asks for permission first.",
         Command::Properties => "Open the Windows Properties window: size, attributes, security, previous versions and more.",
+        Command::InspectFileLocks => "Ask Windows which processes use the selected files. Shows each name, PID and available executable path without closing anything. Some holders may not be reported.",
         Command::Rename => "Rename the selected item right in the list. Enter confirms, Escape cancels, Ctrl+Z undoes it.",
         Command::Delete => "Ask Windows to move the selected items to the Recycle Bin. Items in the bin can be restored.",
         Command::DeletePermanently => {
@@ -83,6 +84,9 @@ pub fn ForCommand(Item: Command) -> &'static str {
         Command::SecureDelete => {
             "Overwrite file data three times: zeros, ones, then random data that Flux reads back before deleting. This includes files inside selected folders. Flux removes links without following them and skips files with other hard links or unsupported storage, including cloud placeholders. You cannot undo this. SSDs, snapshots and backups may retain copies."
         }
+        Command::Compress => "Create a ZIP, 7z, TAR or TAR.GZ archive from the selected files and folders. Choose the destination and whether to use a password.",
+        Command::ExtractAll => "Choose a destination for every item in the open archive or the selected archive file, including all subfolders.",
+        Command::ExtractSelected => "Choose a destination for just the selected archive items. Selecting a folder includes its contents.",
         Command::NewFolder => "Create a new folder here and start naming it.",
         Command::NewFile => "Create a new empty text file here and start naming it.",
         Command::Copy => "Copy the selected items to the clipboard, ready to paste in Flux, File Explorer or other apps.",
@@ -221,6 +225,7 @@ pub fn Text(App: &App, Target: Hit) -> Option<String> {
         Hit::Crumb { .. } => "Open this folder. Drop files here to move them into it.",
         Hit::CrumbMenu { .. } => "Show the folders inside, to jump straight to one.",
         Hit::Address { .. } => "Click to type a path. Also accepts locations such as shell:Downloads.",
+        Hit::Filter { Pane } if App.Tab(Pane as usize).NativeArchive() => "Filter the entries in this archive folder.",
         Hit::Filter { .. } => ForCommand(Command::FocusFilter),
         Hit::FilterClear { .. } => "Clear the filter and show every item again.",
         Hit::Header { .. } => "Sort by this column. Click again to reverse. Right-click to choose which columns are shown.",
@@ -228,9 +233,12 @@ pub fn Text(App: &App, Target: Hit) -> Option<String> {
         Hit::SidebarRow(Row) => return crate::Interface::Chrome::Sidebar::RowPath(App, Row as usize).map(|Item| Item.display().to_string()),
         Hit::SidebarToggle(_) => "Collapse or expand this section.",
         Hit::InspectorAction(0) => ForCommand(Command::CalculateSize),
+        Hit::InspectorAction(1) if App.Tab(App.ActivePane).Cursor.is_some_and(|Index| App.Tab(App.ActivePane).CanOpenZipDocument(Index)) => "Open this ZIP document with its usual Windows app.",
+        Hit::InspectorAction(1) if App.Tab(App.ActivePane).NativeArchive() => "Browse the selected folder or choose where to extract the file.",
         Hit::InspectorAction(1) => "Open this file in its default app.",
         Hit::InspectorAction(2) => "Copy the full path of this item.",
         Hit::InspectorAction(3) => "Open the Windows Properties window for this item.",
+        Hit::InspectorAction(4) => ForCommand(Command::ExtractSelected),
         Hit::OperationCancel(_) => "Stop this operation. Items already finished stay where they are.",
         Hit::Split(_) => "Drag to resize.",
         Hit::MenuRow { Level, Index } => return ForMenu(App, Level as usize, Index as usize),

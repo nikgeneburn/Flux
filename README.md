@@ -6,7 +6,7 @@
 
 ---
 
-Flux is built to replace File Explorer as your everyday file manager. Folders open in milliseconds, the window never freezes on a slow drive, and every menu, panel and dialog is drawn by Flux itself. It is a single 2 MB executable with no runtime, no web view and three dependencies, all of them Microsoft's Windows bindings.
+Flux is a native Windows file manager with a Win32 and Direct2D interface and no web view. The Windows package includes the archive library alongside `Flux.exe`, so you do not need a separate 7-Zip installation.
 
 ## Features
 
@@ -19,7 +19,11 @@ Flux is built to replace File Explorer as your everyday file manager. Folders op
 - True folder sizes: the Size column shows everything inside each folder, computed in the background, cached on disk, verified with per-folder content hashes and kept current by a live change watcher
 - Sidebar with collapsible Favorites, Recent and folder tree, plus drives with a blue-to-red usage bar
 - Inspector panel with previews of images, text and binary files, folder sizes and quick actions
-- Browse into zip archives like folders: open, copy out, paste or drop in, rename and delete inside them through Windows' own zip support
+- Open `.zip`, `.7z`, `.rar`, `.tar`, `.tar.gz` and `.tgz` in a tab. Browse and filter their contents without installing a separate archiver. Compatible unencrypted ZIPs retain Windows' existing editing support.
+- **Extract selected** or **Extract all** writes into a folder you choose. If a destination name already exists, choose a different or empty folder; extraction does not silently merge trees or replace files.
+- **Compress to archive** creates ZIP, 7z, TAR or TAR.GZ from selected files and folders. Choose 7z to encrypt filenames as well as contents. ZIP encryption protects file data but leaves names visible; its writer accepts passwords of up to 99 printable ASCII characters. TAR and gzip do not support passwords, so Flux offers encrypted 7z instead. RAR, including encrypted RAR, is read-only.
+
+Archive creation and extraction stage data before making it visible at the destination. Choose a folder on a volume with persistent Windows permissions, such as NTFS. FAT and exFAT cannot provide private staging; extract to a local NTFS folder first, then copy the finished files if needed. Browsing `.tar.gz` or `.tgz` needs temporary space for the uncompressed TAR, up to 64 GiB.
 
 **Finding things**
 - Instant filter as you type, recursive search of subfolders with streamed results
@@ -29,6 +33,7 @@ Flux is built to replace File Explorer as your everyday file manager. Folders op
 - Copy, move, rename, new folder and new file, all undoable (Ctrl+Z / Ctrl+Y)
 - Delete to the Recycle Bin by default; conflicts are never resolved by silent overwrite
 - **Secure delete** overwrites supported local files and their data streams with zeros, ones and then random data. It reads back the random pass before deleting each item. Folders are processed recursively without following links. Canceling can leave a partly overwritten file; backups, snapshots and remapped SSD blocks can still retain copies. **Delete permanently** skips the Recycle Bin without overwriting.
+- **What's using this file?** asks Windows Restart Manager which processes are using the selected regular files. After a sharing violation, use **Inspect file locks**, close the file in the reported app yourself, then review and retry the failed steps. Flux never ends another process. Windows cannot identify every holder.
 - Cut, copy and paste with Explorer and other apps, and drag and drop in both directions
 - Drop onto folders, breadcrumb segments, tabs and sidebar items to move or copy there; drop onto archives, programs and shortcuts to hand the files to them, as in Explorer
 - Copy to or move to the other pane (F7 / F8)
@@ -74,6 +79,8 @@ cd Flux
 
 This builds a release, installs it to `%LOCALAPPDATA%\Programs\Flux`, and registers Flux as the default file manager. To only build a package in `Distribution\Flux` without installing, run `.\Package.ps1`. Add `-Portable` to keep settings next to the executable.
 
+The package includes the [7-Zip archive engine](https://github.com/ip7z/7zip/releases/tag/26.06), its licenses and its corresponding source. Keep `7z.dll` next to `Flux.exe`; no codec is downloaded on first use. Archive passwords are entered in a masked field and are not passed on a command line or written to Flux settings, session files or logs. As with other secrets used by a running process, process memory and crash dumps can contain sensitive data.
+
 Installed release builds check GitHub for a newer release at most every 12 hours. **Update** installs it; **Not now** skips that version until the next one; **Never ask again**, or **Settings → Updates → Check for updates automatically**, turns the check off. **Check now** checks on demand.
 
 To give folders back to File Explorer, turn off **Settings → Windows integration → Default file manager**, or run:
@@ -109,7 +116,8 @@ All bindings live in `%APPDATA%\Flux\Keybindings.ini`. Reload with Ctrl+Shift+R.
 ## Command line
 
 ```
-Flux.exe [folder | file | /select,<path>]     open a folder, or a file's folder with the file selected
+Flux.exe [folder | archive | file]            browse a folder or supported archive; select other files
+Flux.exe /select,<path>                       select the item in its containing folder
 Flux.exe --new-window                         start a separate window
 Flux.exe --register-shell | --unregister-shell
 Flux.exe --benchmark <dir> [--iterations N] [--query Q] [--output F]
@@ -163,6 +171,7 @@ Core/      the Flux executable
   Source/Control       input, commands, panes, sessions, undo
 Sdk/       the module SDK (FluxSdk crate)
 Modules/   bundled modules
+ThirdParty/7zip/   pinned archive library, licenses and corresponding source
 ```
 
 ## Rules

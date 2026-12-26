@@ -81,8 +81,8 @@ fn ValidName(Name: &[u16]) -> bool {
     !Name.is_empty() && Name != [46] && Name != [46, 46] && !Name.iter().any(|Unit| matches!(Unit, 0 | 47 | 58 | 92))
 }
 
-fn Relative(Parent: HANDLE, Name: &[u16], Access: u32, Share: FILE_SHARE_MODE, Options: u32) -> Result<OwnedHandle, String> {
-    let Length = u16::try_from(size_of_val(Name)).map_err(|_| "The item name is too long")?;
+fn Relative(Parent: HANDLE, Name: &[u16], Access: u32, Share: FILE_SHARE_MODE, Options: u32) -> Result<OwnedHandle, u32> {
+    let Length = u16::try_from(size_of_val(Name)).map_err(|_| windows::Win32::Foundation::ERROR_FILENAME_EXCED_RANGE.0)?;
     let Name = UNICODE_STRING { Length, MaximumLength: Length, Buffer: PWSTR(Name.as_ptr().cast_mut()) };
     let Attributes = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
@@ -93,8 +93,8 @@ fn Relative(Parent: HANDLE, Name: &[u16], Access: u32, Share: FILE_SHARE_MODE, O
     };
     let mut Handle = HANDLE::default();
     let Options = FILE_SYNCHRONOUS_IO_NONALERT.0 | FILE_OPEN_REPARSE_POINT.0 | FILE_OPEN_NO_RECALL.0 | Options;
-    Native(unsafe { NtOpenFile(&mut Handle, Access | SYNCHRONIZE.0, &Attributes, &mut IO_STATUS_BLOCK::default(), Share.0, Options) })?;
-    Ok(OwnedHandle(Handle, false))
+    let Status = unsafe { NtOpenFile(&mut Handle, Access | SYNCHRONIZE.0, &Attributes, &mut IO_STATUS_BLOCK::default(), Share.0, Options) };
+    if Status == STATUS_SUCCESS { Ok(OwnedHandle(Handle, false)) } else { Err(unsafe { RtlNtStatusToDosError(Status) }) }
 }
 
 fn Details(Handle: HANDLE) -> Result<BY_HANDLE_FILE_INFORMATION, String> {
@@ -171,7 +171,7 @@ fn Parents(Item: &Path) -> Result<(Vec<OwnedHandle>, Vec<u16>, Volume), String> 
         if Parts.peek().is_none() {
             return Ok((Parents, Name, Volume));
         }
-        let Dir = Relative(Parents.last().unwrap().0, &Name, Access, Share, 0)?;
+        let Dir = Relative(Parents.last().unwrap().0, &Name, Access, Share, 0).map_err(ErrorText)?;
         if Details(Dir.0)?.dwFileAttributes & (AttributeDirectory | AttributeReparsePoint | Unavailable) != AttributeDirectory {
             return Err("Secure delete will not traverse a link, archive, cloud or special folder.".to_string());
         }
@@ -284,9 +284,13 @@ fn Remove(Handle: HANDLE, Volume: &Volume) -> Result<(), String> {
     unsafe { SetFileInformationByHandle(Handle, FileDispositionInfo, (&raw const Disposition).cast(), size_of_val(&Disposition) as u32) }.map_err(Win32)
 }
 
-fn Prepare(Parent: HANDLE, Name: &[u16], Expected: Option<[u8; 16]>, Volume: &Volume, Memory: &mut Buffers) -> Result<Option<Node>, String> {
+fn OpenBase(Parent: HANDLE, Name: &[u16]) -> Result<OwnedHandle, u32> {
+    let Access = FILE_READ_DATA.0 | FILE_WRITE_DATA.0 | FILE_READ_ATTRIBUTES.0 | DELETE.0;
+    Relative(Parent, Name, Access, FILE_SHARE_READ, FILE_WRITE_THROUGH.0)
+}
+
+fn Prepare(Base: OwnedHandle, Parent: HANDLE, Name: &[u16], Expected: Option<[u8; 16]>, Volume: &Volume, Memory: &mut Buffers, OpenError: &mut dyn FnMut(u32) -> String) -> Result<Option<Node>, String> {
     let Access = FILE_READ_DATA.0 | FILE_WRITE_DATA.0 | FILE_READ_ATTRIBUTES.0;
-    let Base = Relative(Parent, Name, Access | DELETE.0, FILE_SHARE_READ, FILE_WRITE_THROUGH.0)?;
     let Id = Identity(Base.0)?;
     if Expected.is_some_and(|Expected| Id.FileId.Identifier != Expected) {
         return Err(Changed.to_string());
@@ -332,11 +336,11 @@ fn Prepare(Parent: HANDLE, Name: &[u16], Expected: Option<[u8; 16]>, Volume: &Vo
         let Writer = if Suffix.is_empty() {
             None
         } else {
-            Some(Relative(Parent, Full, Access, FILE_SHARE_READ | FILE_SHARE_DELETE, FILE_NON_DIRECTORY_FILE.0 | FILE_WRITE_THROUGH.0)?)
+            Some(Relative(Parent, Full, Access, FILE_SHARE_READ | FILE_SHARE_DELETE, FILE_NON_DIRECTORY_FILE.0 | FILE_WRITE_THROUGH.0).map_err(&mut *OpenError)?)
         };
         let WriterHandle = Writer.as_ref().unwrap_or(&Base).0;
         let Reader = Relative(Parent, Full, FILE_READ_DATA.0 | FILE_READ_ATTRIBUTES.0, AllShares, FILE_NON_DIRECTORY_FILE.0 | FILE_NO_INTERMEDIATE_BUFFERING.0)
-            .map_err(|Message| format!("Cannot open the stream for verification: {Message}"))?;
+            .map_err(|Value| format!("Cannot open the stream for verification: {}", OpenError(Value)))?;
         if Identity(Reader.0)? != Id || Writer.is_some() && Identity(WriterHandle)? != Id || Size(WriterHandle)? != Length || Size(Reader.0)? != Length {
             return Err(Changed.to_string());
         }
@@ -423,7 +427,19 @@ fn Visit(Worker: &mut Engine, Memory: &mut Buffers, Volume: &Volume, Parent: HAN
     if Worker.State.IsCancelled() {
         return Err(Cancelled.to_string());
     }
-    if let Some(Node) = Prepare(Parent, Name, Id, Volume, Memory)? {
+    let Original = if Id.is_none() { Worker.OriginalStamp(Item) } else { None };
+    let mut OpenError = |Value| {
+        if super::Locks::IsLock(Value) {
+            Worker.Result.Locked.Files.push(Item.to_path_buf());
+            Worker.Result.Locked.Known(Item, None, Original, Value);
+        }
+        ErrorText(Value)
+    };
+    let Base = OpenBase(Parent, Name).map_err(&mut OpenError)?;
+    if Worker.Guards.as_ref().is_some_and(|Guard| !Guard.MatchesHandle(Item, Base.0)) {
+        return Err(Changed.to_owned());
+    }
+    if let Some(Node) = Prepare(Base, Parent, Name, Id, Volume, Memory, &mut OpenError)? {
         for Stream in &Node.Streams {
             Worker.State.AddTotals(0, Stream.Size.saturating_mul(Patterns.len() as u64));
         }
@@ -543,7 +559,7 @@ mod Tests {
                 Send.send(Summary).unwrap();
             }
         });
-        let _Running = Operation::Start(1, Request::SecureDelete(vec![Item.to_path_buf()]), 0, Notify).unwrap();
+        let _Running = Operation::Start(1, Request::SecureDelete(vec![Item.to_path_buf()]), 0, Notify, None, Vec::new()).unwrap();
         Receive.recv_timeout(Duration::from_secs(20)).unwrap()
     }
 
@@ -573,10 +589,12 @@ mod Tests {
         fs::write(&File, b"original contents").unwrap();
         fs::write(&Stream, b"alternate contents").unwrap();
         let Lock = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE.0).open(&Stream).unwrap();
-        let Result = Delete(&File);
+        let mut Result = Delete(&File);
         drop(Lock);
         assert!(!Result.Errors.is_empty());
         assert!(Result.Removed.is_empty());
+        assert_eq!(Result.Locked.Files, [File.clone()]);
+        assert!(Result.Locked.TakeRetry(&Result.Request).is_some());
         assert_eq!(fs::read(&File).unwrap(), b"original contents");
         assert_eq!(fs::read(&Stream).unwrap(), b"alternate contents");
     }
@@ -627,7 +645,7 @@ mod Tests {
         fs::rename(&Selected, &Original).unwrap();
         fs::write(&Selected, b"replacement").unwrap();
         let mut Memory = Buffers { Write: Vec::new(), Read: Vec::new(), Records: vec![0; 512] };
-        assert!(Prepare(Parent, &Name, Some(First.FileId.Identifier), &Volume, &mut Memory).is_err());
+        assert!(Prepare(OpenBase(Parent, &Name).unwrap(), Parent, &Name, Some(First.FileId.Identifier), &Volume, &mut Memory, &mut ErrorText).is_err());
         assert_eq!(fs::read(Original).unwrap(), b"original");
         assert_eq!(fs::read(Selected).unwrap(), b"replacement");
     }
@@ -639,7 +657,8 @@ mod Tests {
         fs::write(&Selected, b"keep intact").unwrap();
         let (Ancestors, Name, Volume) = Parents(&Selected).unwrap();
         let mut Memory = Buffers { Write: Vec::new(), Read: Vec::new(), Records: vec![0; 512] };
-        let Guard = Prepare(Ancestors.last().unwrap().0, &Name, None, &Volume, &mut Memory).unwrap().unwrap();
+        let Parent = Ancestors.last().unwrap().0;
+        let Guard = Prepare(OpenBase(Parent, &Name).unwrap(), Parent, &Name, None, &Volume, &mut Memory, &mut ErrorText).unwrap().unwrap();
         assert!(fs::rename(&Selected, Temp.0.join("renamed")).is_err());
         let Base = Guard.Handle.0;
         WriteBlock(Base, Base, b"12").unwrap();
@@ -663,7 +682,8 @@ mod Tests {
         fs::write(&Selected, []).unwrap();
         let (Ancestors, Name, Volume) = Parents(&Selected).unwrap();
         let mut Memory = Buffers { Write: Vec::new(), Read: Vec::new(), Records: vec![0; 512] };
-        let Guard = Prepare(Ancestors.last().unwrap().0, &Name, None, &Volume, &mut Memory).unwrap().unwrap();
+        let Parent = Ancestors.last().unwrap().0;
+        let Guard = Prepare(OpenBase(Parent, &Name).unwrap(), Parent, &Name, None, &Volume, &mut Memory, &mut ErrorText).unwrap().unwrap();
         let Added = Temp.0.join("selected:late");
         fs::write(&Added, b"new stream").unwrap();
         assert!(RemoveUnchanged(&Guard, &Volume, &mut Memory).is_err());

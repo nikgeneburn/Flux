@@ -31,6 +31,9 @@ impl App {
     }
 
     pub fn ShellFolder(&self) -> Option<PathBuf> {
+        if let Some(Root) = self.Tab(self.ActivePane).ArchiveBoundary() {
+            return Root.parent().map(Path::to_owned);
+        }
         match &self.Tab(self.ActivePane).Location {
             Location::Directory(Folder) => Some(Folder.clone()),
             _ => None,
@@ -66,6 +69,8 @@ impl App {
             }
             _ => None,
         };
+        let Index = self.Panes[Pane].Active;
+        self.RetainArchive(Pane, Index, &Target);
         let Tab = self.TabMut(Pane);
         if Record && Previous != Target {
             Tab.Back.push(Previous);
@@ -78,7 +83,6 @@ impl App {
         Tab.PendingFocus = FocusName;
         Tab.Filter.Clear();
         Tab.FilterQuery = None;
-        let Index = self.Panes[Pane].Active;
         self.Panes[Pane].Completions.clear();
         if self.Focus == Focus::Address || self.Focus == Focus::Filter {
             self.Focus = Focus::List;
@@ -92,6 +96,7 @@ impl App {
         let Sink = self.Sink.clone();
         let Token = NewIdentifier();
         let Cancel = CancelToken::New();
+        self.ForgetArchiveRequest(self.Panes[Pane].Tabs[Index].Token);
         let Tab = &mut self.Panes[Pane].Tabs[Index];
         if let Some(Previous) = Tab.Cancel.take() {
             Previous.Cancel();
@@ -109,6 +114,7 @@ impl App {
         Tab.State = LoadState::Loading;
         Tab.LoadStarted = Some(Instant::now());
         let Sort = Tab.Sort;
+        Tab.ArchiveCandidate = false;
         match Tab.Location.clone() {
             Location::Computer => {
                 let _ = Spawn("Drives", move || {
@@ -120,12 +126,21 @@ impl App {
                 });
             }
             Location::Directory(Directory) => {
-                if let Some(Text) = Directory.to_str() {
+                let Cached = Tab.Archive.as_ref().map(Actions::Archives::ArchiveView::ForListing);
+                let Candidate = Actions::Archives::CandidateRoot(&Directory);
+                let Possible = Candidate.is_some() || Cached.is_some();
+                Tab.ArchiveCandidate = Possible;
+                if let Some(Text) = Candidate.unwrap_or(&Directory).to_str() {
                     crate::Services::Diagnostics::SetActivity(Text);
                 }
-                self.Session.AddRecent(&Directory);
-                let _ = Spawn("Enumerate", move || {
+                if !Possible {
+                    self.Session.AddRecent(&Directory);
+                }
+                let Started = Spawn("Enumerate", move || {
                     let Started = Instant::now();
+                    if Possible && Actions::Archives::Browse(&Directory, Cached, Token, &Cancel, Sort, &Sink) {
+                        return;
+                    }
                     let Result = if IsServerPath(&Directory) {
                         Enumerate::LoadServer(&Directory)
                     } else {
@@ -149,6 +164,10 @@ impl App {
                     });
                     Sink.Send(Event::ListingLoaded { Token, Result, Elapsed: Started.elapsed() });
                 });
+                if let Err(Error) = Started {
+                    Tab.State = LoadState::Failed(format!("Could not start folder worker: {Error}"));
+                    Tab.Cancel = None;
+                }
                 self.RequestFreeSpace(Pane);
             }
             Location::Search { Root, Query: Text } => {
@@ -201,6 +220,9 @@ impl App {
                 Tab.State = LoadState::Ready;
                 let Cursor = Tab.Cursor;
                 if let Location::Directory(Directory) = Tab.Location.clone() {
+                    if Tab.ArchiveCandidate {
+                        self.Session.AddRecent(Tab.Listing.Archive.as_deref().unwrap_or(&Directory));
+                    }
                     let Watched = match &self.Panes[Pane].Tabs[Index].Listing.Archive {
                         Some(Archive) => Archive.parent().map(Path::to_path_buf),
                         None => Some(Directory),
@@ -285,7 +307,7 @@ impl App {
                     continue;
                 }
                 if ArchiveTouched == Some(true) || Batch.Overflow || Batch.Records.len() > 512 {
-                    self.Panes[Pane].Tabs[Index].Watch = None;
+                    self.Panes[Pane].Tabs[Index].InvalidateArchive();
                     let Focused = {
                         let Tab = &self.Panes[Pane].Tabs[Index];
                         Tab.Cursor.map(|Cursor| Tab.Listing.Name(Cursor).to_vec())
@@ -350,7 +372,7 @@ impl App {
     }
 
     pub fn RequestFreeSpace(&mut self, Pane: usize) {
-        let Some(Directory) = self.CurrentDirectory(Pane) else {
+        let Some(Directory) = self.Tab(Pane).ArchiveBoundary().and_then(Path::parent).map(Path::to_owned).or_else(|| self.CurrentDirectory(Pane)) else {
             self.Panes[Pane].FreeSpace = None;
             return;
         };
@@ -375,10 +397,14 @@ impl App {
         let (Directory, Prefix) = (Expanded[..=Split].to_string(), Expanded[Split + 1..].to_string());
         let Some(Resolved) = crate::FileSystem::Resolve(&Directory, Base.as_deref()) else { return };
         let Sink = self.Sink.clone();
+        let Archive = self.Tab(Pane).Archive.as_ref().and_then(|View| View.Folders(&Resolved));
         let ShowHidden = self.Settings.ShowHidden;
         self.Background.Submit(move || {
             let Folded = Sorting::FoldString(&Prefix);
-            let Names = Enumerate::Subdirectories(&Resolved, ShowHidden, 20000).unwrap_or_default();
+            let Names = match Archive {
+                Some(Query) => Query.Names(20000),
+                None => Enumerate::Subdirectories(&Resolved, ShowHidden, 20000).unwrap_or_default(),
+            };
             let Items: Vec<String> = Names
                 .into_iter()
                 .filter(|Name| {
@@ -409,6 +435,11 @@ impl App {
     }
 
     pub fn StartSearch(&mut self, Pane: usize) {
+        if self.Tab(Pane).NativeArchive() {
+            self.Focus = Focus::List;
+            self.Invalidate();
+            return;
+        }
         let Text = self.Tab(Pane).Filter.Value();
         if Text.trim().is_empty() {
             return;
@@ -429,10 +460,14 @@ impl App {
         let Tab = self.Tab(Pane);
         let Item = Tab.Listing.FullPath(Index);
         let IsDirectory = Tab.Listing.IsDirectory(Index);
-        let Target = if IsDirectory {
+        if Tab.NativeArchive() && !IsDirectory {
+            self.OpenArchiveMember(Pane, Index, NewTab, InOtherPane);
+            return;
+        }
+        let Target = if IsDirectory || crate::FileSystem::Operations::Archives::Detect(&Item).is_some() {
             Some(Item.clone())
         } else if Tab.Listing.Extension(Index).iter().map(|&Unit| Sorting::Fold(Unit)).eq("lnk".encode_utf16()) {
-            Platform::Shell::ShortcutTarget(&Item).filter(|Resolved| Enumerate::Stat(Resolved).is_some_and(|Data| Data.Attributes & crate::FileSystem::AttributeDirectory != 0))
+            Platform::Shell::ShortcutTarget(&Item).filter(|Resolved| crate::FileSystem::Operations::Archives::Detect(Resolved).is_some() || Enumerate::Stat(Resolved).is_some_and(|Data| Data.Attributes & crate::FileSystem::AttributeDirectory != 0))
         } else if Platform::Shell::IsArchive(&Item) {
             Some(Item.clone())
         } else {
@@ -453,7 +488,8 @@ impl App {
 
     pub fn OpenTab(&mut self, Pane: usize, Target: Location) {
         let Sort = self.DefaultSort();
-        let Template = Tab::New(Target, self.Tab(Pane).View, Sort, self.Tab(Pane).ItemSize);
+        let mut Template = Tab::New(Target, self.Tab(Pane).View, Sort, self.Tab(Pane).ItemSize);
+        Template.Archive = self.Tab(Pane).Archive.clone().filter(|View| Template.Location.DirectoryPath().is_some_and(|Target| View.Contains(Target)));
         let Insert = self.Panes[Pane].Active + 1;
         self.Panes[Pane].Tabs.insert(Insert, Template);
         self.Panes[Pane].Active = Insert;
@@ -525,6 +561,7 @@ impl App {
             return;
         }
         let Removed = self.Panes[Pane].Tabs.remove(Index);
+        self.ForgetArchiveRequest(Removed.Token);
         if let Some(Cancel) = &Removed.Cancel {
             Cancel.Cancel();
         }
@@ -540,6 +577,7 @@ impl App {
             self.Panes[Pane].Active = Active.saturating_sub(1);
         }
         self.EnsureLoaded(Pane);
+        self.NextArchivePassword();
         self.CancelRename();
         self.RequestFreeSpace(Pane);
         self.RefreshInspector();
@@ -561,6 +599,7 @@ impl App {
             self.RefreshInspector();
             self.SyncTree();
             self.Invalidate();
+            self.NextArchivePassword();
         }
     }
 
@@ -692,6 +731,7 @@ impl App {
                 let Index = self.Panes[Pane].Active;
                 let Focused = self.Tab(Pane).Cursor.map(|Cursor| self.Tab(Pane).Listing.Name(Cursor).to_vec());
                 self.TabMut(Pane).PendingFocus = Focused;
+                self.TabMut(Pane).InvalidateArchive();
                 self.LoadTab(Pane, Index);
                 self.Media.CancelPending();
             }
@@ -757,6 +797,7 @@ impl App {
                     self.ActivePane = 1 - self.ActivePane;
                     self.CancelRename();
                     self.RefreshInspector();
+                    self.NextArchivePassword();
                     self.SyncTree();
                 }
             }
@@ -862,7 +903,7 @@ impl App {
         if !self.Settings.ShowSidebar || !self.Settings.ShowFolderTree {
             return;
         }
-        let Some(Directory) = self.CurrentDirectory(self.ActivePane) else { return };
+        let Some(Directory) = self.ShellFolder().or_else(|| self.CurrentDirectory(self.ActivePane)) else { return };
         let Requests = self.Sidebar.Reveal(&Directory);
         for Folder in Requests {
             self.RequestTreeChildren(Folder);

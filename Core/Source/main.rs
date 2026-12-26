@@ -8,6 +8,10 @@ mod Interface;
 mod Platform;
 mod Services;
 
+#[cfg(test)]
+#[path = "../Tests/Archive/Acceptance.rs"]
+mod ArchiveAcceptance;
+
 use Services::Config::{AppPaths, Settings};
 use Services::Diagnostics::{self, CrashOptions};
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};

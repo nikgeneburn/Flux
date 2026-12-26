@@ -193,6 +193,9 @@ pub fn LoadDirectory(
     });
     if let Err(Code) = Loaded {
         let Some(Root) = super::ArchiveRoot(Directory) else { return Err(Code) };
+        if super::Operations::Archives::Detect(&Root).is_some() {
+            return Err(Code);
+        }
         Data = Listing::New(Some(Directory.to_path_buf()));
         Data.Archive = Some(Root);
         ForEachShell(Directory, &mut |Raw| {

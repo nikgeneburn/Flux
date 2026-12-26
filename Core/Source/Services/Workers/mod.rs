@@ -23,6 +23,10 @@ impl CancelToken {
         self.0.store(true, Ordering::Relaxed);
     }
 
+    pub fn Flag(&self) -> &AtomicBool {
+        &self.0
+    }
+
     pub fn IsCancelled(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }

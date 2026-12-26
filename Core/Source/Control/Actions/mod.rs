@@ -1,3 +1,7 @@
+pub mod ArchiveWizard;
+pub mod Archives;
+pub mod FileLocks;
+
 use super::Commands::Command;
 use crate::Application::{App, Deferred, Focus, RenameState};
 use crate::Control::Session::Undo::{Purpose, RecordFor};
@@ -20,6 +24,9 @@ fn FormatTime(Value: i64) -> String {
 
 impl App {
     pub fn ExecuteAction(&mut self, Item: Command) {
+        if self.ArchiveAction(Item) {
+            return;
+        }
         let Pane = self.ActivePane;
         match Item {
             Command::Open => {
@@ -29,7 +36,11 @@ impl App {
                         let Tab = self.Tab(Pane);
                         let Files: Vec<PathBuf> = Targets.into_iter().filter(|&Index| !Tab.Listing.IsDirectory(Index)).take(32).map(|Index| Tab.Listing.FullPath(Index)).collect();
                         for Path in Files {
-                            self.Deferred.push(Deferred::Open(Path));
+                            if crate::FileSystem::Operations::Archives::Detect(&Path).is_some() {
+                                self.OpenTab(Pane, Location::Directory(Path));
+                            } else {
+                                self.Deferred.push(Deferred::Open(Path));
+                            }
                         }
                     } else {
                         self.OpenEntry(Pane, Cursor, false, false);
@@ -37,9 +48,14 @@ impl App {
                 }
             }
             Command::OpenInNewTab => {
-                for Index in self.Tab(Pane).Targets() {
-                    if self.Tab(Pane).Listing.IsDirectory(Index) {
-                        self.OpenEntry(Pane, Index, true, false);
+                let Tab = self.Tab(Pane);
+                let Targets = Tab.Targets();
+                if Tab.NativeArchive() && Targets.len() == 1 && !Tab.Listing.IsDirectory(Targets[0]) {
+                    self.OpenEntry(Pane, Targets[0], true, false);
+                } else {
+                    let Directories: Vec<_> = Targets.into_iter().filter(|&Index| Tab.CanBrowse(Index) && (!Tab.NativeArchive() || Tab.Listing.IsDirectory(Index))).map(|Index| Tab.Listing.FullPath(Index)).collect();
+                    for Directory in Directories {
+                        self.OpenTab(Pane, Location::Directory(Directory));
                     }
                 }
             }
@@ -61,6 +77,7 @@ impl App {
                     self.Deferred.push(Deferred::RunAs(Item));
                 }
             }
+            Command::InspectFileLocks => self.InspectSelectedLocks(),
             Command::Properties => {
                 let Items = self.Tab(Pane).TargetPaths();
                 let Items = if Items.is_empty() { self.CurrentDirectory(Pane).into_iter().collect() } else { Items };
@@ -76,6 +93,8 @@ impl App {
             Command::Delete => self.DeleteTargets(false),
             Command::DeletePermanently => self.DeleteTargets(true),
             Command::SecureDelete => self.SecureDeleteTargets(),
+            Command::Compress => self.CompressSelection(),
+            Command::ExtractAll | Command::ExtractSelected => self.ExtractArchive(Item == Command::ExtractAll),
             Command::RestartAsAdministrator => {
                 let Folder = self.CurrentDirectory(Pane);
                 self.RestartElevated(Folder);
@@ -209,32 +228,48 @@ impl App {
         }
     }
 
+    fn DismissOverlay(&mut self) {
+        if let Some(Overlay::Prompt(Prompt { Purpose: PromptPurpose::ArchivePassword(Identifier), .. })) = self.Overlay.take() {
+            self.AnswerArchivePassword(Identifier, None);
+        }
+    }
+
     pub fn ShowPrompt(&mut self, Value: Prompt) {
+        self.DismissOverlay();
         self.Overlay = Some(Overlay::Prompt(Value));
         self.Focus = Focus::Overlay;
         self.Invalidate();
     }
 
     pub fn CloseOverlay(&mut self) {
-        self.Overlay = None;
+        self.DismissOverlay();
         self.Focus = Focus::List;
-        self.NextCollision();
+        self.NextOperationPrompt();
+        self.NextArchivePassword();
         self.ShowPendingUpdate();
         self.Invalidate();
     }
 
     pub fn StartOperation(&mut self, Value: Request, Reason: Purpose) {
-        if let Request::CopyInto { Sources, Destination } | Request::MoveInto { Sources, Destination } = &Value {
-            if self.ArchiveDestination(Destination) {
-                let Moving = matches!(Value, Request::MoveInto { .. });
-                self.Deferred.push(crate::Application::Deferred::DropShell { Sources: Sources.clone(), Destination: Destination.clone(), Moving });
+        if let Request::CopyInto { Destination, .. } | Request::MoveInto { Destination, .. } = &Value {
+            if self.ReadOnlyArchiveDestination(Destination) {
+                self.Inform("This archive is read-only. Choose a filesystem destination instead.");
                 return;
             }
         }
+        let Roots = match &Reason {
+            Purpose::Undo(Record) => Record.ArchiveRoots.clone(),
+            Purpose::Redo(Roots) => Roots.clone(),
+            Purpose::Normal => self.ExpectedArchiveRoots(&Value),
+        };
+        self.StartPhysicalOperation(Value, Reason, None, Roots);
+    }
+
+    fn StartPhysicalOperation(&mut self, Value: Request, Reason: Purpose, Guards: Option<crate::FileSystem::Operations::Locks::Guards>, Roots: Vec<PathBuf>) {
         let Identifier = NewIdentifier();
         let Sink = self.Sink.clone();
         let Notify = Arc::new(move |Update: Notification| Sink.Send(crate::Application::Event::Operation(Update)));
-        match Operation::Start(Identifier, Value, self.Window.0 as isize, Notify) {
+        match Operation::Start(Identifier, Value, self.Window.0 as isize, Notify, Guards, Roots) {
             Ok(Running) => {
                 self.Purposes.insert(Identifier, Reason);
                 self.Operations.push(Running);
@@ -252,12 +287,12 @@ impl App {
                 }
             }
             Notification::Collision { Identifier, Query } => {
-                self.Collisions.push_back((Identifier, Query));
-                self.NextCollision();
+                self.OperationPrompts.push_back(CollisionPrompt(Identifier, &Query));
+                self.NextOperationPrompt();
             }
-            Notification::Finished { Identifier, Summary } => {
+            Notification::Finished { Identifier, mut Summary } => {
                 self.Operations.retain(|Running| Running.Identifier != Identifier);
-                self.Collisions.retain(|(Owner, _)| *Owner != Identifier);
+                self.OperationPrompts.retain(|Prompt| !matches!(Prompt.Purpose, PromptPurpose::Collision(Owner) if Owner == Identifier));
                 if let Some(Overlay::Prompt(Current)) = &self.Overlay {
                     if matches!(Current.Purpose, PromptPurpose::Collision(Owner) if Owner == Identifier) {
                         self.CloseOverlay();
@@ -276,19 +311,19 @@ impl App {
                             self.Undo.PushUndone(Record);
                         }
                     }
-                    Purpose::Redo => {
+                    Purpose::Redo(_) => {
                         if let Some(Record) = RecordFor(&Summary) {
                             self.Undo.PushDone(Record);
                         }
                     }
                 }
-                let ArchiveWork = !matches!(&Summary.Request, Request::CreateFolder(Item) | Request::CreateFile(Item) if !crate::FileSystem::InArchive(Item));
+                let ArchiveWork = !Summary.ArchiveRoots.is_empty();
                 if ArchiveWork {
                     let Created = Summary.Created.first().cloned();
                     self.ReloadArchives(Created);
                 }
                 if let Request::CreateFolder(Item) | Request::CreateFile(Item) = &Summary.Request {
-                    if !Summary.Created.is_empty() && !crate::FileSystem::InArchive(Item) {
+                    if !Summary.Created.is_empty() && !ArchiveWork {
                         self.FocusCreated(Item.clone());
                     }
                 }
@@ -302,8 +337,11 @@ impl App {
                     let More = if Summary.Errors.len() > 40 { format!("\n… and {} more", Summary.Errors.len() - 40) } else { String::new() };
                     let Title = format!("{} finished with {} problem{}", Summary.Request.Title(), Summary.Errors.len(), if Summary.Errors.len() == 1 { "" } else { "s" });
                     self.Fail(&Title, &Summary.Errors[0].1);
-                    if self.Overlay.is_none() {
-                        self.ShowPrompt(Prompt::New(&Title, &format!("{}{}", Lines.join("\n"), More), &["Close"], PromptPurpose::Information));
+                    let Message = format!("{}{}", Lines.join("\n"), More);
+                    if !Summary.Locked.Files.is_empty() {
+                        self.OfferLockInspection(&Title, Message, &mut Summary);
+                    } else if self.Overlay.is_none() {
+                        self.ShowPrompt(Prompt::New(&Title, &Message, &["Close"], PromptPurpose::Information));
                     }
                 } else if Summary.Cancelled {
                     self.Inform(&format!("{} cancelled", Summary.Request.Title()));
@@ -312,6 +350,9 @@ impl App {
                 }
                 self.RequestFreeSpace(self.ActivePane);
                 self.Sidebar.InvalidateSpace();
+                if self.Archives.ClosingForWrites() && !self.Operations.iter().any(Operation::EditingArchive) && !self.Archives.Busy() {
+                    crate::Platform::Close(self.Window);
+                }
             }
         }
         self.Invalidate();
@@ -324,20 +365,27 @@ impl App {
                 if Tab.Listing.Archive.is_none() {
                     continue;
                 }
+                if Tab.NativeArchive() && !Tab.ArchiveEditable() {
+                    continue;
+                }
                 let Wanted = Focus.as_ref().filter(|Item| Item.parent().is_some_and(|Parent| Tab.Location.DirectoryPath().is_some_and(|Shown| crate::FileSystem::SamePath(Parent, Shown))));
                 Tab.PendingFocus = match Wanted {
                     Some(Item) => Item.file_name().map(|Name| std::os::windows::ffi::OsStrExt::encode_wide(Name).collect()),
                     None => Tab.Cursor.map(|Cursor| Tab.Listing.Name(Cursor).to_vec()),
                 };
                 let Scroll = Tab.Scroll;
+                Tab.InvalidateArchive();
                 self.LoadTab(Pane, Index);
                 self.Panes[Pane].Tabs[Index].Scroll = Scroll;
             }
         }
     }
 
-    fn ArchiveDestination(&self, Destination: &Path) -> bool {
+    pub(super) fn ArchiveDestination(&self, Destination: &Path) -> bool {
         self.Panes.iter().flat_map(|Pane| Pane.Tabs.iter()).any(|Tab| {
+            if let Some(View) = &Tab.Archive {
+                return View.Contains(Destination);
+            }
             Tab.Listing.Archive.is_some()
                 && Tab.Location.DirectoryPath().is_some_and(|Shown| {
                     crate::FileSystem::SamePath(Shown, Destination) || Destination.parent().is_some_and(|Parent| crate::FileSystem::SamePath(Parent, Shown))
@@ -383,21 +431,35 @@ impl App {
         }
     }
 
-    pub fn NextCollision(&mut self) {
-        if self.Overlay.is_some() {
-            return;
+    pub fn NextOperationPrompt(&mut self) {
+        if self.Overlay.is_none() && let Some(Prompt) = self.OperationPrompts.pop_front() {
+            self.ShowPrompt(Prompt);
         }
-        let Some((Identifier, Query)) = self.Collisions.pop_front() else { return };
-        if !self.Operations.iter().any(|Running| Running.Identifier == Identifier) {
-            return self.NextCollision();
-        }
-        self.ShowPrompt(CollisionPrompt(Identifier, &Query));
     }
 
     pub fn OnPromptResult(&mut self, Value: Prompt, Button: Option<usize>) {
         let Toggle = Value.Toggle.as_ref().is_some_and(|(_, State)| *State);
-        let Input = Value.Input.as_ref().map(LineEdit::Value).unwrap_or_default();
         match Value.Purpose {
+            PromptPurpose::ArchiveCreate(Step) => {
+                self.AnswerArchiveCreation(Step, Button, Value.Input, Toggle);
+                return;
+            }
+            PromptPurpose::ArchivePassword(Identifier) => {
+                let Password = if Button == Some(0) {
+                    if Value.Input.as_ref().is_some_and(|Field| Field.View.IsEmpty()) {
+                        self.ShowPrompt(Value);
+                        return;
+                    }
+                    Value.Input.and_then(|Field| Field.IntoPassword())
+                } else {
+                    None
+                };
+                self.AnswerArchivePassword(Identifier, Password);
+            }
+            PromptPurpose::FileLocks(Choice) => {
+                self.AnswerLockPrompt(Choice, Button);
+                return;
+            }
             PromptPurpose::DeletePermanently(Items) => {
                 if Button == Some(0) {
                     self.StartOperation(Request::DeletePermanently(Items), Purpose::Normal);
@@ -427,8 +489,11 @@ impl App {
                 }
             }
             PromptPurpose::ModuleArgument(Index) => {
-                if Button == Some(0) && !Input.trim().is_empty() {
-                    self.InvokeModule(Index, Input);
+                if Button == Some(0) && let Some(Field) = Value.Input {
+                    let Input = Field.View.Value();
+                    if !Input.trim().is_empty() {
+                        self.InvokeModule(Index, Input);
+                    }
                 }
             }
             PromptPurpose::ApproveModule(Index) => {
@@ -503,7 +568,7 @@ impl App {
             self.Inform("Flux is already running as administrator");
             return;
         }
-        if !self.Operations.is_empty() {
+        if !self.Operations.is_empty() || self.Archives.Busy() {
             self.Inform("Wait for the running file operations to finish, then try again");
             return;
         }
@@ -533,13 +598,28 @@ impl App {
             return;
         };
         let Base = if Folder { "New folder" } else { "New text file.txt" };
-        let Name = UniqueName(&Directory, Base, Folder, &|Candidate| Exists(Candidate));
+        let View = self.Tab(Pane).Archive.as_ref();
+        let Name = UniqueName(&Directory, Base, Folder, &|Candidate| match View {
+            Some(Archive) => Archive.HasMember(Candidate),
+            None => Exists(Candidate),
+        });
         let Target = Directory.join(Name);
         self.StartOperation(if Folder { Request::CreateFolder(Target) } else { Request::CreateFile(Target) }, Purpose::Normal);
     }
 
     pub fn PasteInto(&mut self, Directory: &Path) {
+        if self.PasteArchiveItems(Directory) {
+            return;
+        }
+        if self.ReadOnlyArchiveDestination(Directory) {
+            self.Inform("This archive is read-only");
+            return;
+        }
         let Some((Items, Cut)) = Clipboard::GetFiles(self.Window) else {
+            if self.ArchiveDestination(Directory) {
+                self.Inform("Only filesystem items can be pasted into a ZIP. Extract virtual items to a folder first.");
+                return;
+            }
             if !Clipboard::HasShellData() {
                 self.Inform("The clipboard does not contain files");
                 return;
@@ -560,6 +640,10 @@ impl App {
 
     pub fn BeginRename(&mut self, Pane: usize, Index: u32) {
         let Tab = self.Tab(Pane);
+        if Tab.NativeArchive() && !Tab.ArchiveEditable() {
+            self.Inform("This archive is read-only. Extract the item to rename it.");
+            return;
+        }
         if !matches!(Tab.Location, Location::Directory(_) | Location::Search { .. } | Location::Results { .. }) {
             return;
         }
@@ -614,7 +698,7 @@ impl App {
         match self.Undo.TakeRedo() {
             Some(Record) => {
                 self.Inform(&format!("Redo: {}", Record.Title));
-                self.StartOperation(Record.Forward, Purpose::Redo);
+                self.StartOperation(Record.Forward, Purpose::Redo(Record.ArchiveRoots));
             }
             None => self.Inform("Nothing to redo"),
         }
@@ -741,7 +825,7 @@ impl App {
         }
     }
 
-    pub fn DropInto(&mut self, Items: Vec<PathBuf>, Destination: PathBuf, Move: bool) {
+    pub fn DropInto(&mut self, Items: Vec<PathBuf>, Destination: PathBuf, Move: bool, RequiredArchive: Option<PathBuf>) {
         if Items.iter().any(|Item| IsSameOrInside(&Destination, Item)) {
             self.Fail("Cannot drop", "A folder cannot be moved or copied into itself");
             return;
@@ -750,7 +834,7 @@ impl App {
             return;
         }
         let Request = if Move { Request::MoveInto { Sources: Items, Destination } } else { Request::CopyInto { Sources: Items, Destination } };
-        self.StartOperation(Request, Purpose::Normal);
+        if let Some(Root) = RequiredArchive { self.StartZipTransfer(Request, Root); } else { self.StartOperation(Request, Purpose::Normal); }
     }
 }
 

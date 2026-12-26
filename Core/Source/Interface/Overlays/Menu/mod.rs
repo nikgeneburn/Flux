@@ -142,7 +142,7 @@ impl MenuState {
 
 impl App {
     pub fn OpenMenu(&mut self, Purpose: MenuPurpose, Entries: Vec<MenuEntry>, X: f32, Y: f32) {
-        if Entries.is_empty() {
+        if Entries.is_empty() || matches!(self.Overlay, Some(Overlay::Prompt(_))) {
             return;
         }
         self.HideTip();
@@ -158,6 +158,46 @@ impl App {
         let Directory = self.CurrentDirectory(Pane);
         let InFolder = matches!(Tab.Location, Location::Directory(_));
         let Dual = self.Settings.DualPane;
+        if Tab.NativeArchive() {
+            let Targets = if OnItems || Tab.SelectedCount > 0 { Tab.Targets() } else { Vec::new() };
+            let Items = Targets.iter().map(|&Index| Tab.Listing.FullPath(Index)).collect();
+            let Editable = Tab.ArchiveEditable();
+            let mut Entries = Vec::new();
+            if OnItems && Targets.len() == 1 && Tab.Listing.IsDirectory(Targets[0]) {
+                Entries.push(Run(self, "Open folder", 0xE8E5, Command::Open));
+                Entries.push(Run(self, "Open in new tab", 0xE8A7, Command::OpenInNewTab));
+                Entries.push(Run(self, "Open in other pane", 0xE8A9, Command::OpenInOtherPane));
+            } else if OnItems && (1..=32).contains(&Targets.len()) && Targets.iter().all(|&Index| Tab.CanOpenZipDocument(Index)) {
+                Entries.push(Run(self, "Open", 0xE8E5, Command::Open));
+            }
+            Entries.push(Run(self, "Extract selected…", 0xE8B7, Command::ExtractSelected).Enable(!Targets.is_empty()));
+            Entries.push(Run(self, "Extract all…", 0xE8B7, Command::ExtractAll).Enable(Tab.Archive.is_some()));
+            Entries.push(MenuEntry::Separator());
+            if OnItems && !Targets.is_empty() {
+                Entries.push(Run(self, "Copy", 0xE8C8, Command::Copy));
+                if Dual {
+                    Entries.push(Run(self, "Copy to other pane", 0xE8C8, Command::CopyToOtherPane));
+                }
+                Entries.push(Run(self, "Copy path", 0xE71B, Command::CopyPath));
+                Entries.push(Run(self, "Copy name", 0xE8AC, Command::CopyName));
+                if Editable {
+                    Entries.push(Run(self, "Cut", 0xE8C6, Command::Cut));
+                    Entries.push(Run(self, "Rename", 0xE8AC, Command::Rename).Enable(Targets.len() == 1));
+                    Entries.push(Run(self, "Delete", 0xE74D, Command::Delete));
+                    if Dual {
+                        Entries.push(Run(self, "Move to other pane", 0xE8DE, Command::MoveToOtherPane));
+                    }
+                }
+            } else if Editable {
+                Entries.push(Run(self, "New folder", 0xE8F4, Command::NewFolder));
+                Entries.push(Run(self, "New text document", 0xE8A5, Command::NewFile));
+                Entries.push(Run(self, "Paste", 0xE77F, Command::Paste).Enable(crate::Platform::Clipboard::HasFiles()));
+            }
+            Entries.push(Run(self, "Select all", 0xE8B3, Command::SelectAll));
+            Entries.push(Run(self, "Refresh", 0xE72C, Command::Refresh));
+            self.OpenMenu(MenuPurpose::Context { Pane, Items, Background: Directory, ScreenX, ScreenY }, Entries, X, Y);
+            return;
+        }
         let Terminals = Shell::AvailableTerminals();
         let mut Entries = Vec::new();
         if OnItems {
@@ -182,6 +222,13 @@ impl App {
             }
             if FromElsewhere && Single {
                 Entries.push(MenuEntry::Item("Open containing folder", 0xE838, MenuAction::OpenContainingFolder));
+            }
+            if Tab.Listing.Archive.is_none() {
+                Entries.push(MenuEntry::Separator());
+                Entries.push(Run(self, "Compress to archive…", 0xF012, Command::Compress).Enable(Items.iter().all(|Item| Item.file_name().is_some())));
+                if Single && !AllFolders && crate::FileSystem::Operations::Archives::Detect(&Items[0]).is_some() {
+                    Entries.push(Run(self, "Extract all…", 0xE8B7, Command::ExtractAll));
+                }
             }
             Entries.push(MenuEntry::Separator());
             Entries.push(Run(self, "Cut", 0xE8C6, Command::Cut));
@@ -227,6 +274,9 @@ impl App {
                 Entries.push(MenuEntry::Group("Current folder", 0xE838, Folder));
             }
             Entries.push(MenuEntry::Separator());
+            if self.CanInspectFileLocks(Pane, &Targets) {
+                Entries.push(Run(self, crate::Control::Commands::FileLockTitle, 0xE72E, Command::InspectFileLocks));
+            }
             Entries.push(Run(self, "Properties", 0xE946, Command::Properties));
             Entries.push(MenuEntry::Item("Show more options", 0xE712, MenuAction::MoreOptions).Keys(self, Command::ContextMenu));
             self.OpenMenu(MenuPurpose::Context { Pane, Items: Items.clone(), Background: None, ScreenX, ScreenY }, Entries, X, Y);
@@ -423,7 +473,20 @@ impl App {
             self.ActivePane = *Pane;
         }
         match Action {
-            MenuAction::Run(Item) => self.Execute(Item),
+            MenuAction::Run(Item) => {
+                if matches!(Item, Command::Compress | Command::ExtractAll | Command::ExtractSelected)
+                    && let MenuPurpose::Context { Pane, Items, Background, .. } = &Purpose {
+                    let Tab = self.Tab(*Pane);
+                    let ChangedFolder = Background.as_deref().is_some_and(|Folder| Tab.Location.DirectoryPath() != Some(Folder));
+                    let NativeMenu = Background.is_some();
+                    let UsesSelection = Item != Command::ExtractAll || !NativeMenu;
+                    if ChangedFolder || NativeMenu != Tab.NativeArchive() || (UsesSelection && Tab.TargetPaths() != *Items) {
+                        self.Inform("The archive or selection changed. Open the menu again.");
+                        return;
+                    }
+                }
+                self.Execute(Item);
+            }
             MenuAction::Sort(Key) => {
                 let Pane = self.ActivePane;
                 if self.Tab(Pane).Sort.Key != Key {
@@ -696,6 +759,7 @@ pub fn Activate(App: &mut App, Level: u8, Index: usize) {
     let Some(Overlay::Menu(State)) = App.Overlay.take() else { return };
     App.Focus = Focus::List;
     App.OnMenuAction(State.Purpose, Action);
+    App.NextOperationPrompt();
 }
 
 pub fn MenuKey(App: &mut App, Key: u16) -> bool {

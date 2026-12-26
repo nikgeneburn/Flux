@@ -1,5 +1,8 @@
+pub mod Archives;
+pub mod Locks;
 mod Recycle;
 mod Shred;
+pub use Recycle::Operand;
 
 use crate::FileSystem::{
     ApiPath, AttributeDirectory, AttributeHidden, AttributeReadOnly, AttributeReparsePoint, AttributeSystem, ErrorText, IsSameOrInside, LeafName, PathFromWide, SamePath,
@@ -128,6 +131,8 @@ pub struct Summary {
     pub Request: Request,
     pub Cancelled: bool,
     pub Errors: Vec<(PathBuf, String)>,
+    pub Locked: Locks::Failures,
+    pub ArchiveRoots: Vec<PathBuf>,
     pub Created: Vec<PathBuf>,
     pub Moved: Vec<(PathBuf, PathBuf)>,
     pub Replaced: Vec<PathBuf>,
@@ -145,6 +150,7 @@ struct Shared {
     Identifier: u64,
     Notify: Arc<dyn Fn(Notification) + Send + Sync>,
     Cancelled: AtomicBool,
+    ZipEdit: AtomicBool,
     Done: AtomicBool,
     Stage: Mutex<Phase>,
     BytesDone: AtomicU64,
@@ -203,12 +209,13 @@ pub struct Operation {
 }
 
 impl Operation {
-    pub fn Start(Identifier: u64, Request: Request, Owner: isize, Notify: Arc<dyn Fn(Notification) + Send + Sync>) -> std::io::Result<Operation> {
+    pub fn Start(Identifier: u64, Request: Request, Owner: isize, Notify: Arc<dyn Fn(Notification) + Send + Sync>, Guards: Option<Locks::Guards>, ArchiveRoots: Vec<PathBuf>) -> std::io::Result<Operation> {
         let Title = Request.Title();
         let State = Arc::new(Shared {
             Identifier,
             Notify,
             Cancelled: AtomicBool::new(false),
+            ZipEdit: AtomicBool::new(!ArchiveRoots.is_empty()),
             Done: AtomicBool::new(false),
             Stage: Mutex::new(Phase::Scanning),
             BytesDone: AtomicU64::new(0),
@@ -221,7 +228,7 @@ impl Operation {
             LastReport: Mutex::new(None),
         });
         let WorkerState = State.clone();
-        crate::Services::Workers::Spawn("File Operation", move || Execute(WorkerState, Request, Owner))?;
+        crate::Services::Workers::Spawn("File Operation", move || Execute(WorkerState, Request, Owner, Guards, ArchiveRoots))?;
         Ok(Operation { Identifier, Title, State })
     }
 
@@ -251,22 +258,25 @@ impl Operation {
     }
 }
 
-fn Execute(State: Arc<Shared>, Work: Request, Owner: isize) {
+fn Execute(State: Arc<Shared>, Work: Request, Owner: isize, Guards: Option<Locks::Guards>, ArchiveRoots: Vec<PathBuf>) {
     let Started = Instant::now();
     let Empty = Summary {
         Request: Work,
         Cancelled: false,
         Errors: Vec::new(),
+        Locked: Default::default(),
+        ArchiveRoots,
         Created: Vec::new(),
         Moved: Vec::new(),
         Replaced: Vec::new(),
         Removed: Vec::new(),
         Elapsed: Duration::ZERO,
     };
-    let mut Worker = Engine { State: State.clone(), ApplyAll: None, KeepBothAllowed: true, Result: Empty };
+    let mut Worker = Engine { State: State.clone(), ApplyAll: None, KeepBothAllowed: true, Result: Empty, Guards: Guards.map(Arc::new) };
     let Work = Worker.Result.Request.clone();
     if catch_unwind(AssertUnwindSafe(|| Worker.Run(&Work, Owner))).is_err() {
         Worker.Result.Errors.push((PathBuf::new(), "The operation stopped because of an internal error".to_string()));
+        Worker.Result.Locked = Default::default();
     }
     State.SetPhase(Phase::Finished);
     State.Done.store(true, Ordering::Release);
@@ -530,14 +540,22 @@ struct Engine {
     ApplyAll: Option<CollisionChoice>,
     KeepBothAllowed: bool,
     Result: Summary,
+    Guards: Option<Arc<Locks::Guards>>,
 }
 
 impl Engine {
     fn Run(&mut self, Work: &Request, Owner: isize) {
-        if Recycle::Touches(Work) {
-            Recycle::Archive(self, Work, Owner);
+        if self.Guards.is_some() {
+            self.RunPhysical(Work, Owner);
             return;
         }
+        if Recycle::TryArchive(self, Work, Owner) {
+            return;
+        }
+        self.RunPhysical(Work, Owner);
+    }
+
+    fn RunPhysical(&mut self, Work: &Request, Owner: isize) {
         match Work {
             Request::CopyInto { Sources, Destination } => self.Transfer(PairsInto(Sources, Destination), false),
             Request::MoveInto { Sources, Destination } => self.Transfer(PairsInto(Sources, Destination), true),
@@ -554,6 +572,9 @@ impl Engine {
     }
 
     fn Fail(&mut self, Item: &Path, Value: u32) {
+        if Locks::IsLock(Value) && matches!(self.Result.Request, Request::MoveInto { .. } | Request::MovePairs(_) | Request::Recycle(_) | Request::DeletePermanently(_)) {
+            self.Result.Locked.Files.push(Item.to_path_buf());
+        }
         self.Result.Errors.push((Item.to_path_buf(), ErrorText(Value)));
     }
 
@@ -633,6 +654,9 @@ impl Engine {
             if Moving && SamePath(&Source, &Target) && LeafName(&Source) == LeafName(&Target) {
                 continue;
             }
+            if !self.RetryPermits(&Source) {
+                continue;
+            }
             let Some(Details) = self.Examine(&Source) else {
                 continue;
             };
@@ -671,14 +695,15 @@ impl Engine {
 
     fn TransferTop(&mut self, Source: &Path, Details: Info, Target: PathBuf, Mode: Transfer) {
         let mut Stack = Vec::new();
-        let Placed = self.ProcessItem(Source, Details, Target, Mode, &mut Stack);
+        let Original = if Mode != Transfer::Copy && Locks::Regular(Details.Attributes) { self.OriginalStamp(Source) } else { None };
+        let Placed = self.ProcessItem(Source, Details, Target, Mode, &mut Stack, Original);
         while let Some(Next) = Stack.pop() {
             if self.State.IsCancelled() {
                 break;
             }
             match Next {
                 Step::Item { Source: ChildSource, Details: ChildDetails, Target: ChildTarget, Mode: ChildMode } => {
-                    self.ProcessItem(&ChildSource, ChildDetails, ChildTarget, ChildMode, &mut Stack);
+                    self.ProcessItem(&ChildSource, ChildDetails, ChildTarget, ChildMode, &mut Stack, None);
                 }
                 Step::Close { Directory } => self.CloseDirectory(&Directory),
             }
@@ -688,7 +713,7 @@ impl Engine {
                 if !Replaced && !Merged {
                     self.Result.Created.push(Destination);
                 }
-            } else if !Merged && (SamePath(Source, &Destination) || !Exists(Source)) {
+            } else if !Merged && (SamePath(Source, &Destination) || Inspect(Source).is_err_and(|Code| Code == ERROR_FILE_NOT_FOUND.0)) {
                 self.Result.Moved.push((Source.to_path_buf(), Destination));
             }
         }
@@ -703,7 +728,7 @@ impl Engine {
         Outcome::Stopped
     }
 
-    fn ProcessItem(&mut self, Source: &Path, Details: Info, Target: PathBuf, Mode: Transfer, Stack: &mut Vec<Step>) -> Outcome {
+    fn ProcessItem(&mut self, Source: &Path, Details: Info, Target: PathBuf, Mode: Transfer, Stack: &mut Vec<Step>, Original: Option<Locks::Stamp>) -> Outcome {
         if self.State.IsCancelled() {
             return Outcome::Stopped;
         }
@@ -716,11 +741,20 @@ impl Engine {
                 self.Expand(Source, &Target, Mode, Stack);
                 return Outcome::Done { Destination: Target, Replaced: false, Merged: true };
             }
+            if self.Guards.is_some() && Mode == Transfer::Relocate {
+                self.FailText(&Target, "Not retried: a file already exists at the cross-volume destination. Check both files before starting a new move.");
+                return self.SkipItem(&Details);
+            }
+            let Before = if self.Guards.is_some() { Locks::Stamp::Read(&Target) } else { None };
             match self.Ask(Source, &Details, &Target, &Existing) {
                 CollisionChoice::Replace if Existing.IsPlainDirectory() || Details.IsDirectory() != Existing.IsDirectory() => {
                     let Message =
                         if Existing.IsDirectory() { "The existing folder cannot be replaced by this item" } else { "The existing file cannot be replaced by a folder" };
                     self.FailText(&Target, Message);
+                    return self.SkipItem(&Details);
+                }
+                CollisionChoice::Replace if self.Guards.is_some() && (Before.is_none() || Locks::Stamp::Read(&Target) != Before) => {
+                    self.FailText(&Target, "Not replaced: the destination changed or could not be identified.");
                     return self.SkipItem(&Details);
                 }
                 CollisionChoice::Replace => Present = Some(Existing),
@@ -737,6 +771,9 @@ impl Engine {
                 CollisionChoice::Cancel => return Outcome::Stopped,
             }
         }
+        if !self.RetryPermits(Source) {
+            return self.SkipItem(&Details);
+        }
         let mut Restore = None;
         if let Some(Existing) = Present {
             let Protected = AttributeReadOnly | AttributeHidden | AttributeSystem;
@@ -750,13 +787,16 @@ impl Engine {
             };
             if let Err(Value) = Prepared {
                 self.Fail(&Target, Value);
+                self.Result.Locked.Known(Source, Some(&Target), Original, Value);
                 return self.SkipItem(&Details);
             }
         }
         let Replacing = Present.is_some();
+        let mut Atomic = Mode == Transfer::Rename && !Present.is_some_and(|Entry| Entry.IsLink() || Entry.IsDirectory() || Details.IsLink());
         let Attempt = match Mode {
-            Transfer::Rename => match Rename(Source, &Target, Replacing) {
+            Transfer::Rename => match self.RenameOriginal(Source, &Target, Replacing) {
                 Err(Value) if Value == ERROR_NOT_SAME_DEVICE.0 => {
+                    Atomic = false;
                     self.ScanTree(Source, &Details, true);
                     self.Duplicate(Source, &Details, &Target, Transfer::Relocate, Replacing, Stack)
                 }
@@ -780,6 +820,9 @@ impl Engine {
                     return Outcome::Stopped;
                 }
                 self.Fail(Source, Value);
+                if Mode != Transfer::Copy {
+                    self.MoveLock(Source, &Target, Value, Replacing, Atomic, Original);
+                }
                 self.State.AddItems(1);
                 Outcome::Stopped
             }
@@ -832,21 +875,25 @@ impl Engine {
         }
         self.State.AddItems(1);
         if Mode != Transfer::Copy {
-            if let Err(Value) = RemoveItem(Source, Details.Attributes) {
-                self.Fail(Source, Value);
+            if let Err(Value) = self.RemoveOriginal(Source, Details.Attributes) {
+                if Locks::IsLock(Value) {
+                    self.Result.Locked.Files.push(Source.to_path_buf());
+                }
+                self.FailText(Source, &format!("Copied to {}, but could not remove the source: {}. Check both files; the copy will not be repeated.", Target.display(), ErrorText(Value)));
             }
         }
         Ok(())
     }
 
     fn CopyFile(&self, Source: &Path, Details: &Info, Target: &Path, Replacing: bool) -> Result<(), u32> {
+        let _Pinned = self.Guards.as_ref().map(|Expected| Expected.Pin(Source, 0)).transpose()?;
         let Base = self.State.BytesDone.load(Ordering::Relaxed);
         let Context = CopyContext { State: &self.State, Base };
         let mut Flags = 0;
         if Details.IsLink() {
             Flags |= COPY_FILE_COPY_SYMLINK.0;
         }
-        if !Replacing {
+        if !Replacing || self.Guards.is_some() {
             Flags |= COPY_FILE_FAIL_IF_EXISTS.0;
         }
         let SourceWide = ApiPath(Source);
@@ -866,6 +913,9 @@ impl Engine {
             if self.State.IsCancelled() {
                 break;
             }
+            if !self.RetryPermits(Item) {
+                continue;
+            }
             if let Some(Details) = self.Examine(Item) {
                 self.ScanTree(Item, &Details, false);
                 Plans.push((Item.clone(), Details));
@@ -877,20 +927,22 @@ impl Engine {
             if self.State.IsCancelled() {
                 break;
             }
-            self.DeleteTree(&Item, Details);
-            if !Exists(&Item) {
+            if self.DeleteTree(&Item, Details) {
                 self.Result.Removed.push(Item);
             }
         }
     }
 
-    fn DeleteTree(&mut self, Root: &Path, Details: Info) {
+    fn DeleteTree(&mut self, Root: &Path, Details: Info) -> bool {
         let mut Stack = vec![(Root.to_path_buf(), Details, false)];
         while let Some((Item, Entry, Expanded)) = Stack.pop() {
             if self.State.IsCancelled() {
-                return;
+                return false;
             }
             self.State.SetCurrent(&Item);
+            if !self.RetryPermits(&Item) {
+                continue;
+            }
             if Entry.IsPlainDirectory() && !Expanded {
                 match Children(&Item) {
                     Ok(Entries) => {
@@ -904,14 +956,21 @@ impl Engine {
                 }
                 continue;
             }
-            if let Err(Value) = RemoveItem(&Item, Entry.Attributes) {
+            let Original = if Item == Root && Locks::Regular(Entry.Attributes) { self.OriginalStamp(&Item) } else { None };
+            let Removed = self.RemoveOriginal(&Item, Entry.Attributes);
+            if let Err(Value) = Removed {
                 if !(Expanded && Value == ERROR_DIR_NOT_EMPTY.0) {
                     self.Fail(&Item, Value);
+                    self.Result.Locked.Known(&Item, None, Original, Value);
                 }
             }
             self.State.AddItems(1);
             self.State.Report();
+            if Item == Root && Removed.is_ok() {
+                return true;
+            }
         }
+        false
     }
 
     fn Create(&mut self, Item: &Path, Folder: bool) {

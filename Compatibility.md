@@ -33,6 +33,7 @@ Normal and administrator windows under the same Windows account use the same `Se
 - Restoring a session collapses duplicate folder tabs within each pane. If a duplicate was the active tab, that folder stays active. A folder open once in each pane is not a duplicate.
 - `File.SecureDelete` is a separate, unbound command. Neither `File.Delete` nor `File.DeletePermanently` performs an overwrite.
 - `App.RestartAsAdministrator` has no default shortcut. It is available from the command palette as well as the access-denied prompt.
+- `File.Compress`, `File.ExtractAll`, `File.ExtractSelected` and `File.WhatsUsingThisFile` are unbound by default. Opening a supported archive in Flux browses it; `/select,<archive path>` still selects the archive in its containing folder. Adding these formats does not take over their Windows file associations.
 
 ## Folder size cache
 
@@ -45,8 +46,9 @@ Normal and administrator windows under the same Windows account use the same `Se
 | Flag | Meaning |
 |---|---|
 | `Flux.exe <folder>` | open the folder (in the running window when "Open folders in existing window" is on) |
-| `Flux.exe <file>` | open the containing folder with the file selected |
-| `Flux.exe /select,<path>` | Explorer-compatible form of the above |
+| `Flux.exe <archive>` | browse a supported archive in Flux |
+| `Flux.exe <other file>` | open the containing folder with the file selected |
+| `Flux.exe /select,<path>` | select the item in its containing folder, even when it is an archive |
 | `--new-window` | always start a new process and window |
 | `--register-shell` / `--unregister-shell` | become / stop being the default file manager (backed up and restored exactly) |
 | `--benchmark <dir> [--iterations N] [--query Q] [--output F]` | headless enumeration, sort, filter and search benchmark |
@@ -74,7 +76,7 @@ When the running executable is registered as the default file manager, its norma
 ## Updates
 
 - Automatic checks run only in normal release builds. Debug builds and executables under a `target` folder never check.
-- The check reads `https://api.github.com/repos/nikgeneburn/Flux/releases/latest`. A release must keep a `Flux-<version>-windows-x64.zip` asset whose top-level `Flux\` folder holds `Flux.exe` and `Modules\`; the asset's published `sha256:` digest is verified before anything is replaced.
+- The check reads `https://api.github.com/repos/nikgeneburn/Flux/releases/latest`. The `Flux-<version>-windows-x64.zip` asset must preserve the packaged `Flux\` tree, including `Flux.exe`, `Modules\`, the archive engine `7z.dll`, and `ThirdParty\7zip\` with its notices and corresponding source. Do not generate the release ZIP from an executable-only allowlist. The updater verifies the published `sha256:` digest before replacing files.
 - Updating renames each replaced file to `<name>.old`, copies the new file in, and restores every renamed file if any step fails. Leftover `.old` files are deleted on the next start. Files the package does not contain are left untouched.
 
 ## Module ABI

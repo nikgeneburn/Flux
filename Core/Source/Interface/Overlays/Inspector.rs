@@ -1,4 +1,4 @@
-use crate::Application::{App, Deferred, Event};
+use crate::Application::{App, Event};
 use crate::FileSystem::Enumerate;
 use crate::FileSystem::{AttributeDirectory, AttributeReparsePoint, Location, ShellPath};
 use crate::Interface::FileView::Columns::{AttributeText, FormatFileTime, TypeName, WithCommas};
@@ -147,6 +147,10 @@ impl App {
         };
         self.Inspector.Target = Some(Item.clone());
         self.Inspector.Modified = Entry.Modified;
+        if self.Tab(Pane).NativeArchive() {
+            self.Inspector.LinkTarget = None;
+            return;
+        }
         self.Inspector.LinkTarget = LinkTarget(&Item, Entry.Attributes);
         if Entry.Attributes & AttributeDirectory != 0 || matches!(self.Tab(Pane).Location, Location::Computer) {
             return;
@@ -171,6 +175,10 @@ impl App {
     pub fn StartFolderSize(&mut self) {
         let Pane = self.ActivePane;
         let Tab = self.Tab(Pane);
+        if Tab.NativeArchive() {
+            self.Inform("Extract the folder to calculate its size on disk");
+            return;
+        }
         let Directory = match Tab.Cursor.filter(|&Index| Tab.Listing.IsDirectory(Index)) {
             Some(Index) => Tab.Listing.FullPath(Index),
             None => match self.CurrentDirectory(Pane) {
@@ -204,8 +212,9 @@ pub fn Action(App: &mut App, Code: u8) {
     match Code {
         0 => App.StartFolderSize(),
         1 => {
-            if let Some(Item) = Target {
-                App.Deferred.push(Deferred::Open(Item));
+            let Pane = App.ActivePane;
+            if let Some(Index) = App.Tab(Pane).Cursor {
+                App.OpenEntry(Pane, Index, false, false);
             }
         }
         2 => {
@@ -214,11 +223,8 @@ pub fn Action(App: &mut App, Code: u8) {
                 App.Inform("Path copied");
             }
         }
-        3 => {
-            if let Some(Item) = Target {
-                App.Deferred.push(Deferred::Properties(vec![Item]));
-            }
-        }
+        3 => App.Execute(crate::Control::Commands::Command::Properties),
+        4 => App.ExtractArchive(false),
         _ => {}
     }
 }
@@ -291,11 +297,13 @@ pub fn DrawInspector(App: &mut App, Area: Rect) {
     let Full = Tab.Listing.FullPath(Index);
     let Kind = if !Tab.Listing.Drives.is_empty() && Tab.Listing.Root.is_none() { "Drive".to_string() } else { TypeName(&Tab.Listing, Index).to_string() };
     let IsDirectory = Item.Attributes & AttributeDirectory != 0;
+    let Archive = Tab.NativeArchive();
+    let ZipDocument = Archive && Tab.ArchiveEditable() && !crate::Platform::Integration::Elevated() && crate::Platform::Shell::ZipDocumentType(&Full);
     let Scale = App.Scale();
     let PreviewHeight = (Remaining.Width() * 0.75).min(260.0);
     let PreviewArea = Remaining.TakeTop(PreviewHeight);
     let Extension = Full.extension().map(|Extension| Extension.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let WantsThumbnail = ImageExtensions.contains(&Extension.as_str());
+    let WantsThumbnail = Tab.Listing.Archive.is_none() && ImageExtensions.contains(&Extension.as_str());
     let Pixel = (PreviewArea.Height().max(PreviewArea.Width()) * Scale) as u32;
     let Shown = if WantsThumbnail { App.Media.Thumbnail(&Full, Pixel, true) } else { None };
     match Shown {
@@ -338,11 +346,22 @@ pub fn DrawInspector(App: &mut App, Area: Rect) {
     Remaining.TakeTop(8.0);
     let mut Buttons = Remaining.TakeTop(26.0);
     let Width = (Buttons.Width() - 12.0) / 3.0;
-    ActionButton(App, Buttons.TakeLeft(Width), if IsDirectory { "Calculate size" } else { "Open" }, if IsDirectory { 0 } else { 1 });
+    let (Label, Code) = match (Archive, IsDirectory) {
+        (true, true) => ("Open folder", 1),
+        (true, false) if ZipDocument => ("Open", 1),
+        (true, false) => ("Extract…", 1),
+        (false, true) => ("Calculate size", 0),
+        (false, false) => ("Open", 1),
+    };
+    ActionButton(App, Buttons.TakeLeft(Width), Label, Code);
     Buttons.TakeLeft(6.0);
     ActionButton(App, Buttons.TakeLeft(Width), "Copy path", 2);
     Buttons.TakeLeft(6.0);
-    ActionButton(App, Buttons, "Properties", 3);
+    if !Archive {
+        ActionButton(App, Buttons, "Properties", 3);
+    } else if IsDirectory {
+        ActionButton(App, Buttons, "Extract…", 4);
+    }
     Remaining.TakeTop(12.0);
     let Body = match (&App.Inspector.ModuleText, &App.Inspector.Content) {
         (Some(Text), _) => Some((Text.encode_utf16().collect::<Vec<u16>>(), "Module preview".to_string())),

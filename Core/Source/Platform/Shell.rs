@@ -80,6 +80,81 @@ pub fn OpenItem(Window: HWND, Item: &Path) -> Result<(), String> {
     Execute(Window, Item, None)
 }
 
+pub fn ZipDocumentType(Item: &Path) -> bool {
+    const Documents: &[&str] = &[
+        "txt", "log", "md", "pdf", "rtf", "csv", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub",
+        "png", "jpg", "jpeg", "jpe", "gif", "bmp", "tif", "tiff", "webp", "avif", "heic", "heif", "ico",
+        "wav", "mp3", "m4a", "flac", "ogg", "opus", "aac", "wma", "mp4", "m4v", "mkv", "mov", "avi", "webm", "mpeg", "mpg", "wmv",
+    ];
+    Item.extension().is_some_and(|Extension| Documents.iter().any(|Kind| Extension.eq_ignore_ascii_case(Kind)))
+}
+
+fn ZipDocumentPidl(Window: HWND, Root: &Path, Member: &str) -> Result<OwnedPidl, String> {
+    use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FOLDER, SFGAO_LINK, SFGAO_STREAM};
+    use windows::Win32::UI::Shell::{AssocIsDangerous, BHID_SFObject, ILCombine, IShellFolder, SHCreateItemFromIDList};
+    let Item = Path::new(Member);
+    let Error = |Problem: windows::core::Error| Problem.message();
+    if !ZipDocumentType(Item) { return Err("Extract this file before opening it.".into()); }
+    let Extension = WideString(&format!(".{}", Item.extension().unwrap_or_default().to_string_lossy()));
+    if unsafe { AssocIsDangerous(PCWSTR(Extension.as_ptr())) }.as_bool() { return Err("Windows requires this file type to be extracted first.".into()); }
+    let mut Absolute = ParsePidl(Root).ok_or("Windows could not open this ZIP. Use Extract selected instead.")?;
+    let Shell: IShellItem = unsafe { SHCreateItemFromIDList(Absolute.0) }.map_err(Error)?;
+    let Wanted = SFGAO_FOLDER | SFGAO_STREAM;
+    if unsafe { Shell.GetAttributes(Wanted) }.map_err(Error)?.0 & Wanted.0 != Wanted.0 {
+        return Err("Windows no longer recognizes this ZIP as a compressed folder.".into());
+    }
+    let mut Folder: IShellFolder = unsafe { Shell.BindToHandler(None, &BHID_SFObject) }.map_err(Error)?;
+    let mut Components = Member.split('/').peekable();
+    while let Some(Name) = Components.next() {
+        if Name.is_empty() || Name == "." || Name == ".." || Name.contains([':', '\\', '\0']) { return Err("Invalid archive member.".into()); }
+        let Text = WideString(Name);
+        let mut Child = OwnedPidl(std::ptr::null_mut());
+        unsafe { Folder.ParseDisplayName(Window, None, PCWSTR(Text.as_ptr()), None, &mut Child.0, std::ptr::null_mut()) }.map_err(Error)?;
+        if Child.0.is_null() { return Err("Windows could not resolve the ZIP member.".into()); }
+        if Components.peek().is_some() { Folder = unsafe { Folder.BindToObject(Child.0, None) }.map_err(Error)?; }
+        let Joined = OwnedPidl(unsafe { ILCombine(Some(Absolute.0), Some(Child.0)) });
+        if Joined.0.is_null() { return Err("Windows could not resolve the ZIP member.".into()); }
+        Absolute = Joined;
+    }
+    let Document: IShellItem = unsafe { SHCreateItemFromIDList(Absolute.0) }.map_err(Error)?;
+    let Unsafe = SFGAO_FOLDER | SFGAO_LINK | SFGAO_FILESYSTEM;
+    if unsafe { Document.GetAttributes(Unsafe) }.map_err(Error)?.0 & Unsafe.0 != 0 {
+        return Err("Windows did not return an ordinary ZIP document. Use Extract selected instead.".into());
+    }
+    Ok(Absolute)
+}
+
+pub fn OpenZipDocuments(Window: HWND, Root: &Path, Members: &[String], Cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+    use windows::Win32::UI::Shell::SEE_MASK_NOASYNC;
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) { unsafe { OleUninitialize() }; }
+    }
+    if super::Integration::Elevated() { return Err("Extract the file first or open it in a normal Flux window.".into()); }
+    unsafe { OleInitialize(None) }.map_err(|Error| Error.message())?;
+    let _Apartment = Apartment;
+    let mut Items = Vec::with_capacity(Members.len());
+    for Name in Members {
+        if Cancelled() { return Err("Opening cancelled.".into()); }
+        Items.push(ZipDocumentPidl(Window, Root, Name)?);
+    }
+    for Item in Items {
+        if Cancelled() { return Err("Opening cancelled.".into()); }
+        let mut Info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC,
+            hwnd: Window,
+            lpVerb: windows::core::w!("open"),
+            lpIDList: Item.0.cast(),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe { ShellExecuteExW(&mut Info) }.map_err(|Error| format!("{} Use Extract selected if Windows cannot open this ZIP document.", Error.message()))?;
+    }
+    Ok(())
+}
+
 pub fn RunAsAdministrator(Window: HWND, Item: &Path) -> Result<(), String> {
     Execute(Window, Item, Some("runas"))
 }
@@ -316,5 +391,38 @@ pub fn ShortcutTarget(Item: &Path) -> Option<PathBuf> {
         Link.GetPath(&mut Buffer, std::ptr::null_mut(), 0).ok()?;
         let Target = crate::FileSystem::PathFromWide(&Buffer);
         if Target.as_os_str().is_empty() { None } else { Some(Target) }
+    }
+}
+
+#[cfg(test)]
+mod ZipDocumentTests {
+    use super::*;
+    use crate::FileSystem::Operations::Archives::{Create, Format};
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+
+    #[test]
+    fn ResolvesOnlyOrdinaryVirtualZipDocumentsWithoutLaunchingThem() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) { unsafe { OleUninitialize() }; }
+        }
+        let Unique = unsafe { windows::Win32::System::Com::CoCreateGuid() }.unwrap().to_u128();
+        let Sandbox = Fixture(std::env::temp_dir().join(format!("Flux-Zip-Document-{Unique:032x}")));
+        let Documents = Sandbox.0.join("docs");
+        std::fs::create_dir_all(&Documents).unwrap();
+        std::fs::write(Documents.join("note.txt"), b"member").unwrap();
+        std::fs::write(Documents.join("script.cmd"), b"").unwrap();
+        let Root = Sandbox.0.join("documents.zip");
+        Create(&[Documents], &Root, Format::Zip, None, &std::sync::atomic::AtomicBool::new(false), &|_, _| {}).unwrap();
+        unsafe { OleInitialize(None) }.unwrap();
+        let _Apartment = Apartment;
+        drop(ZipDocumentPidl(HWND::default(), &Root, "docs/note.txt").unwrap());
+        assert!(ZipDocumentPidl(HWND::default(), &Root, "docs/script.cmd").is_err());
+        assert!(ZipDocumentPidl(HWND::default(), &Root, "../docs/note.txt").is_err());
+        assert!(ZipDocumentPidl(HWND::default(), &Sandbox.0, "docs/note.txt").is_err());
     }
 }

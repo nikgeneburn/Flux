@@ -7,6 +7,15 @@ if (Test-Path $Output) { Remove-Item $Output -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 Copy-Item "target\release\Flux.exe" $Output
 Copy-Item "target\release\Flux.pdb" $Output
+$Codec = Join-Path $PSScriptRoot "ThirdParty\7zip"
+$Library = Join-Path $Codec "7z.dll"
+if ((Get-FileHash -LiteralPath $Library).Hash -ne "500DB9EB17F3C21B729BA41DD02ECFE1823DA05028C7E4BA129084CC74CC364E") { throw "Unexpected bundled 7-Zip library" }
+Copy-Item -LiteralPath $Library -Destination $Output
+$Notices = Join-Path $Output "ThirdParty\7zip"
+New-Item -ItemType Directory -Force -Path $Notices | Out-Null
+foreach ($Name in "License.txt", "COPYING.txt", "NOTICE.txt", "7z2606-src.tar.xz") {
+    Copy-Item -LiteralPath (Join-Path $Codec $Name) -Destination $Notices
+}
 foreach ($Module in Get-ChildItem "Modules" -Directory) {
     $Manifest = Join-Path $Module.FullName "Module.ini"
     $Library = (Select-String -Path $Manifest -Pattern "^Library=(.+)$").Matches[0].Groups[1].Value.Trim()

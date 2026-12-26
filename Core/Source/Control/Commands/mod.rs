@@ -49,10 +49,14 @@ pub enum Command {
     OpenWith,
     RunAsAdministrator,
     Properties,
+    InspectFileLocks,
     Rename,
     Delete,
     DeletePermanently,
     SecureDelete,
+    Compress,
+    ExtractAll,
+    ExtractSelected,
     NewFolder,
     NewFile,
     Copy,
@@ -97,6 +101,8 @@ pub struct CommandInfo {
 const fn Info(Item: Command, Identifier: &'static str, Title: &'static str, Keys: &'static str) -> CommandInfo {
     CommandInfo { Item, Identifier, Title, Keys }
 }
+
+pub const FileLockTitle: &str = "What's using this file?";
 
 pub const Builtins: &[CommandInfo] = &[
     Info(Command::Back, "Navigate.Back", "Go Back", "Alt+Left"),
@@ -144,10 +150,14 @@ pub const Builtins: &[CommandInfo] = &[
     Info(Command::OpenWith, "File.OpenWith", "Open With…", ""),
     Info(Command::RunAsAdministrator, "File.RunAsAdministrator", "Run as Administrator", ""),
     Info(Command::Properties, "File.Properties", "Properties", "Alt+Enter"),
+    Info(Command::InspectFileLocks, "File.WhatsUsingThisFile", FileLockTitle, ""),
     Info(Command::Rename, "File.Rename", "Rename", "F2"),
     Info(Command::Delete, "File.Delete", "Move to Recycle Bin", "Delete"),
     Info(Command::DeletePermanently, "File.DeletePermanently", "Delete Permanently", "Shift+Delete"),
     Info(Command::SecureDelete, "File.SecureDelete", "Secure Delete (overwrite, then delete)", ""),
+    Info(Command::Compress, "File.Compress", "Compress Selection to Archive…", ""),
+    Info(Command::ExtractAll, "File.ExtractAll", "Extract Entire Archive…", ""),
+    Info(Command::ExtractSelected, "File.ExtractSelected", "Extract Selected Archive Items…", ""),
     Info(Command::NewFolder, "File.NewFolder", "New Folder", "Ctrl+Shift+N"),
     Info(Command::NewFile, "File.NewFile", "New Text File", "Ctrl+Alt+N"),
     Info(Command::Copy, "Edit.Copy", "Copy", "Ctrl+C Ctrl+Insert"),

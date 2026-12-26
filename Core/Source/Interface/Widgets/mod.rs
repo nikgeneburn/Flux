@@ -1,4 +1,5 @@
 pub mod Motion;
+pub mod PromptInput;
 
 use super::Theme::Theme;
 use super::{Align, Rect, Renderer, Style};

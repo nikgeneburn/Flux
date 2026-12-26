@@ -46,10 +46,14 @@ fn IsButtonHit(Target: Hit) -> bool {
 }
 
 impl App {
+    fn InputFocus(&self) -> Focus {
+        if matches!(self.Overlay, Some(crate::Interface::Overlays::Overlay::Prompt(_))) { Focus::Overlay } else { self.Focus }
+    }
+
     pub fn OnKeyDown(&mut self, Key: u16, System: bool) -> bool {
         let (Control, Shift, Alt) = Modifiers();
         let Pane = self.ActivePane;
-        match self.Focus {
+        match self.InputFocus() {
             Focus::Overlay if self.Overlay.is_some() => {
                 return crate::Interface::Overlays::OverlayKey(self, Key, Control, Shift);
             }
@@ -203,26 +207,38 @@ impl App {
             self.Fail("Invalid path", Trimmed);
             return;
         };
-        if IsServerPath(&Target) {
+        let InArchive = self.Tab(Pane).Archive.as_ref().is_some_and(|View| View.Contains(&Target));
+        if IsServerPath(&Target) || crate::FileSystem::Operations::Archives::Detect(&Target).is_some() || InArchive {
             self.Navigate(Pane, Location::Directory(Target));
             return;
         }
-        match Enumerate::Stat(&Target) {
-            Some(Data) if Data.Attributes & crate::FileSystem::AttributeDirectory != 0 => self.Navigate(Pane, Location::Directory(Target)),
-            Some(Data) => {
+        let Owner = self.Tab(Pane).Token;
+        let Request = crate::Services::Workers::NewIdentifier();
+        self.Panes[Pane].CompletionToken = Request;
+        let Sink = self.Sink.clone();
+        self.Background.Submit(move || {
+            let Selection = match Enumerate::Stat(&Target) {
+                Some(Data) if Data.Attributes & crate::FileSystem::AttributeDirectory != 0 => Ok(None),
+                Some(Data) => Ok(Some(Data.Name)),
+                None if super::Actions::Archives::CandidateRoot(&Target).is_some() || Target.parent().is_none() && Target.to_string_lossy().len() <= 3 => Ok(None),
+                None => Err(()),
+            };
+            Sink.Send(crate::Application::Event::Address { Owner, Request, Target, Selection });
+        });
+    }
+
+    pub fn AcceptAddress(&mut self, Owner: u64, Request: u64, Target: PathBuf, Selection: Result<Option<Vec<u16>>, ()>) {
+        let Some((Pane, Index)) = self.FindToken(Owner) else { return };
+        if self.Panes[Pane].Active != Index || self.Panes[Pane].CompletionToken != Request { return; }
+        match Selection {
+            Ok(Some(Name)) => {
                 if let Some(Parent) = Target.parent() {
-                    self.TabMut(Pane).PendingFocus = Some(Data.Name.clone());
-                    self.Navigate(Pane, Location::Directory(Parent.to_path_buf()));
-                    self.TabMut(Pane).PendingFocus = Some(Data.Name);
+                    self.Navigate(Pane, Location::Directory(Parent.to_owned()));
+                    self.TabMut(Pane).PendingFocus = Some(Name);
                 }
             }
-            None => {
-                if Target.parent().is_none() && Target.to_string_lossy().len() <= 3 {
-                    self.Navigate(Pane, Location::Directory(Target));
-                } else {
-                    self.Fail("Location not found", &Target.display().to_string());
-                }
-            }
+            Ok(None) => self.Navigate(Pane, Location::Directory(Target)),
+            Err(()) => self.Fail("Location not found", &Target.display().to_string()),
         }
     }
 
@@ -256,7 +272,7 @@ impl App {
 
     pub fn OnChar(&mut self, Unit: u16) {
         let Pane = self.ActivePane;
-        match self.Focus {
+        match self.InputFocus() {
             Focus::Overlay => crate::Interface::Overlays::OverlayChar(self, Unit),
             Focus::Rename => {
                 if let Some(State) = &mut self.Rename {
@@ -342,6 +358,7 @@ impl App {
                 self.CancelRename();
                 self.RefreshInspector();
                 self.SyncTree();
+                self.NextArchivePassword();
             }
         }
         if self.Rename.is_some() && !matches!(Target, Hit::List { .. }) {
@@ -437,7 +454,7 @@ impl App {
         if Button == 2 {
             if let Some(Position) = Hit {
                 let Index = self.Tab(Pane).Order[Position];
-                if self.Tab(Pane).Listing.IsDirectory(Index) {
+                if self.Tab(Pane).CanBrowse(Index) {
                     self.OpenEntry(Pane, Index, true, false);
                 }
             }
@@ -563,8 +580,12 @@ impl App {
                     let (MenuX, MenuY) = (Area.Left, Area.Bottom + 2.0);
                     let Sink = self.Sink.clone();
                     let ShowHidden = self.Settings.ShowHidden;
+                    let Archive = self.Tab(Pane).Archive.as_ref().and_then(|View| View.Folders(&Base));
                     self.Background.Submit(move || {
-                        let Children = Enumerate::Subdirectories(&Base, ShowHidden, 2000).unwrap_or_default();
+                        let Children = match Archive {
+                            Some(Query) => Query.Names(2000),
+                            None => Enumerate::Subdirectories(&Base, ShowHidden, 2000).unwrap_or_default(),
+                        };
                         Sink.Send(crate::Application::Event::CrumbChildren { Pane, Base, Children, X: MenuX, Y: MenuY });
                     });
                 }
@@ -597,6 +618,7 @@ impl App {
                     Running.Cancel();
                 }
                 self.Modules.Cancel(Identifier);
+                self.CancelArchive(Identifier);
             }
             Hit::StatusMessage => {
                 if let Some(Detail) = self.Notice.as_ref().and_then(|Notice| Notice.Detail.clone()) {
@@ -665,7 +687,9 @@ impl App {
                     let Items = self.Tab(Pane).TargetPaths();
                     self.Pointer.Drag = DragState::Idle;
                     Platform::Release();
-                    if !Items.is_empty() && !matches!(self.Tab(Pane).Location, Location::Computer) {
+                    if self.Tab(Pane).NativeArchive() && !self.Tab(Pane).ArchiveEditable() {
+                        self.Inform("Use Copy or Extract to take files out of this archive");
+                    } else if !Items.is_empty() && !matches!(self.Tab(Pane).Location, Location::Computer) {
                         self.Deferred.push(crate::Application::Deferred::StartDrag { Items });
                     }
                 }
@@ -800,15 +824,26 @@ impl App {
         let (Target, _) = self.Hits.Find(X, Y);
         let mut Hover: Option<DropHover> = None;
         let mut Destination: Option<PathBuf> = None;
+        let mut RequiredArchive = None;
         match Target {
             Hit::List { Pane } => {
                 let Pane = Pane as usize;
+                if self.Tab(Pane).NativeArchive() && !self.Tab(Pane).ArchiveEditable() {
+                    self.DropHover = None;
+                    return Refuse;
+                }
                 let Under = FileView::HitItem(self, Pane, X, Y).map(|Position| self.Tab(Pane).Order[Position]);
-                let Over = Under.filter(|&Index| self.Tab(Pane).Listing.IsDirectory(Index));
-                if let Some(Index) = Under.filter(|_| Over.is_none()) {
+                let mut Over = Under.filter(|&Index| self.Tab(Pane).Listing.IsDirectory(Index));
+                if let Some(Index) = Under.filter(|_| Over.is_none() && !self.Tab(Pane).NativeArchive()) {
                     let Item = self.Tab(Pane).Listing.FullPath(Index);
-                    let Dragged = Request.Items.iter().any(|Source| crate::FileSystem::SamePath(Source, &Item));
-                    if !Dragged && crate::Platform::Clipboard::DragDrop::AcceptsDrops(self.Window, &Item) {
+                    if let Some(Kind) = crate::FileSystem::Operations::Archives::Detect(&Item) {
+                        if Kind != crate::FileSystem::Operations::Archives::Format::Zip || Request.Items.is_empty() || self.ReadOnlyArchiveDestination(&Item) {
+                            self.DropHover = None;
+                            return Refuse;
+                        }
+                        RequiredArchive = Some(Item);
+                        Over = Some(Index);
+                    } else if !Request.Items.iter().any(|Source| crate::FileSystem::SamePath(Source, &Item)) && crate::Platform::Clipboard::DragDrop::AcceptsDrops(self.Window, &Item) {
                         self.DropHover = if Request.Phase == DropPhase::Drop { None } else { Some(DropHover::List { Pane, Target: Some(Index) }) };
                         self.Invalidate();
                         return DropAnswer { Effect: 0, Shell: Some(Item) };
@@ -841,7 +876,11 @@ impl App {
         self.DropHover = if Request.Phase == DropPhase::Drop { None } else { Hover };
         self.Invalidate();
         let Some(Destination) = Destination else { return Refuse };
+        if self.ReadOnlyArchiveDestination(&Destination) {
+            return Refuse;
+        }
         if Request.Items.is_empty() {
+            if self.ArchiveDestination(&Destination) { return Refuse; }
             return DropAnswer { Effect: 0, Shell: Some(Destination) };
         }
         if Request.Items.iter().any(|Item| crate::FileSystem::IsSameOrInside(&Destination, Item)) {
@@ -857,7 +896,7 @@ impl App {
             EffectCopy
         } else if Shift {
             EffectMove
-        } else if SameVolume {
+        } else if SameVolume && RequiredArchive.is_none() && !self.ArchiveDestination(&Destination) {
             EffectMove
         } else {
             EffectCopy
@@ -865,7 +904,7 @@ impl App {
         let Effect = if Request.Allowed & Wanted != 0 { Wanted } else if Request.Allowed & EffectCopy != 0 { EffectCopy } else { 0 };
         if Commit && Effect != 0 {
             let Move = Effect == EffectMove;
-            self.DropInto(Request.Items.to_vec(), Destination, Move);
+            self.DropInto(Request.Items.to_vec(), Destination, Move, RequiredArchive);
             return DropAnswer { Effect: if Move { 0 } else { Effect }, Shell: None };
         }
         DropAnswer { Effect, Shell: None }

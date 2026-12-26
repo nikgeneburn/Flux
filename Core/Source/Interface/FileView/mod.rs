@@ -484,7 +484,7 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
             ViewMode::Grid | ViewMode::Thumbnails => {
                 let LabelHeight = Sizes.FontSize * 1.5 + 4.0;
                 let Visual = Rect { Bottom: Area.Bottom - LabelHeight - 2.0, ..Area }.Inset(6.0, 6.0);
-                if Shape.Mode == ViewMode::Grid {
+                if Shape.Mode == ViewMode::Grid || App.Tab(Pane).Listing.Archive.is_some() {
                     let IconArea = Rect::New(Visual.Left + (Visual.Width() - 48.0) / 2.0, Visual.Top + (Visual.Height() - 48.0) / 2.0, 48.0, 48.0);
                     DrawIcon(App, Pane, Index, IconArea, (48.0 * Scale) as u32, IconOpacity);
                 } else {

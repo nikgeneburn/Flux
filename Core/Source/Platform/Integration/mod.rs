@@ -275,6 +275,9 @@ pub fn ResolveTarget(Text: &str) -> Option<(Location, Option<PathBuf>)> {
     }
     let Candidate = PathBuf::from(Text);
     let Absolute = std::path::absolute(&Candidate).unwrap_or(Candidate);
+    if Selected.is_none() && crate::FileSystem::Operations::Archives::Detect(&Absolute).is_some() {
+        return Some((Location::Directory(Absolute), None));
+    }
     if Selected.is_none() && Absolute.is_file() && crate::Platform::Shell::IsArchive(&Absolute) {
         return Some((Location::Directory(Absolute), None));
     }

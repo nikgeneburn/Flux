@@ -283,7 +283,7 @@ fn DrawToolbar(App: &mut App, Pane: usize, Area: Rect) {
     }
     let FilterFocused = App.Focus == Focus::Filter && App.ActivePane == Pane;
     let SearchMode = matches!(App.Tab(Pane).Location, Location::Search { .. });
-    let Placeholder = if SearchMode { "Refine search" } else { "Filter · Enter searches subfolders" };
+    let Placeholder = if SearchMode { "Refine search" } else if App.Tab(Pane).NativeArchive() { "Filter archive folder" } else { "Filter · Enter searches subfolders" };
     let Edit = &mut App.Panes[Pane].CurrentMut().Filter;
     let Inner = Rect { Left: FilterArea.Left, ..FilterArea };
     Edit.Draw(&mut App.Draw, &Look, Inner, FilterFocused, Placeholder);
@@ -366,6 +366,10 @@ pub fn DrawStatusBar(App: &mut App, Area: Rect) {
             };
             (Running.Identifier, Running.Title.clone(), Fraction.clamp(0.0, 1.0), Detail)
         })
+        .chain(App.ArchiveProgress().into_iter().map(|(Identifier, Title, Done, Total)| {
+            let Fraction = if Total > 0 { Done as f32 / Total as f32 } else { 0.0 };
+            (Identifier, Title, Fraction.clamp(0.0, 1.0), if Total > 0 { format!("{:.0}%", Fraction.clamp(0.0, 1.0) * 100.0) } else { "working".to_string() })
+        }))
         .chain(App.Modules.Running().into_iter().map(|(Identifier, Title, Done, Total)| {
             let Fraction = if Total > 0 { Done as f32 / Total as f32 } else { 0.0 };
             (Identifier, Title, Fraction.clamp(0.0, 1.0), if Total > 0 { format!("{Done} of {Total}") } else { "running".to_string() })

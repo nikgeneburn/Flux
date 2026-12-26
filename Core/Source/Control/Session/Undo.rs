@@ -5,13 +5,14 @@ pub struct UndoRecord {
     pub Title: String,
     pub Forward: Request,
     pub Reverse: Request,
+    pub ArchiveRoots: Vec<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Purpose {
     Normal,
     Undo(UndoRecord),
-    Redo,
+    Redo(Vec<std::path::PathBuf>),
 }
 
 #[derive(Default)]
@@ -58,6 +59,7 @@ pub fn RecordFor(Result: &Summary) -> Option<UndoRecord> {
                 Title: format!("Copy of {} item{}", Result.Created.len(), if Result.Created.len() == 1 { "" } else { "s" }),
                 Forward: Result.Request.clone(),
                 Reverse: Request::Recycle(Result.Created.clone()),
+                ArchiveRoots: Result.ArchiveRoots.clone(),
             })
         }
         Request::MoveInto { .. } | Request::MovePairs(_) => {
@@ -70,13 +72,14 @@ pub fn RecordFor(Result: &Summary) -> Option<UndoRecord> {
                 Title: if IsRename { "Rename".to_string() } else { format!("Move of {} item{}", Reverse.len(), if Reverse.len() == 1 { "" } else { "s" }) },
                 Forward: Request::MovePairs(Result.Moved.clone()),
                 Reverse: Request::MovePairs(Reverse),
+                ArchiveRoots: Result.ArchiveRoots.clone(),
             })
         }
         Request::CreateFolder(Item) | Request::CreateFile(Item) => {
             if Result.Created.is_empty() {
                 return None;
             }
-            Some(UndoRecord { Title: "New item".to_string(), Forward: Result.Request.clone(), Reverse: Request::Recycle(vec![Item.clone()]) })
+            Some(UndoRecord { Title: "New item".to_string(), Forward: Result.Request.clone(), Reverse: Request::Recycle(vec![Item.clone()]), ArchiveRoots: Result.ArchiveRoots.clone() })
         }
         Request::Recycle(_) | Request::DeletePermanently(_) | Request::SecureDelete(_) => None,
     }

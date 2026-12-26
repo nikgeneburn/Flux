@@ -57,10 +57,25 @@ fn IconResource(Icon: &[u8]) -> Vec<u8> {
     Output
 }
 
+fn StageArchiveLibrary(Source: &Path, Output: &Path) {
+    let Bytes = std::fs::read(Source).expect("bundled x64 7z.dll is required");
+    let Profile = Output.ancestors().nth(3).expect("Cargo profile directory");
+    for Directory in [Profile.to_path_buf(), Profile.join("deps")] {
+        let Target = Directory.join("7z.dll");
+        if std::fs::read(&Target).is_ok_and(|Existing| Existing == Bytes) {
+            continue;
+        }
+        std::fs::create_dir_all(&Directory).expect("archive library output directory");
+        std::fs::write(&Target, &Bytes).expect("cannot stage 7z.dll beside Flux; close builds using the previous library");
+    }
+}
+
 fn main() {
     let Root = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let Manifest = Path::new(&Root).join("Flux.manifest");
     let Icon = Path::new(&Root).join("Assets").join("Flux.ico");
+    let Library = Path::new(&Root).join("../ThirdParty/7zip/7z.dll");
+    println!("cargo:rerun-if-changed={}", Library.display());
     println!("cargo:rerun-if-changed={}", Manifest.display());
     println!("cargo:rerun-if-changed={}", Icon.display());
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
@@ -69,7 +84,11 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", Manifest.display());
     let Data = std::fs::read(&Icon).expect("Assets/Flux.ico is required");
-    let Output = Path::new(&std::env::var("OUT_DIR").unwrap_or_default()).join("Flux.res");
+    let Out = std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR is required");
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+        StageArchiveLibrary(&Library, Path::new(&Out));
+    }
+    let Output = Path::new(&Out).join("Flux.res");
     let mut File = std::fs::File::create(&Output).expect("resource output");
     File.write_all(&IconResource(&Data)).expect("resource write");
     println!("cargo:rustc-link-arg-bins={}", Output.display());
