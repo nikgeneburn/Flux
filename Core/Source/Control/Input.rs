@@ -423,7 +423,12 @@ impl App {
             }
             (_, Hit::List { Pane: ListPane }) => self.ListMouseDown(Button, ListPane as usize, X, Y, Double, Control, Shift),
             (0, Hit::SidebarToggle(Row)) => self.ToggleTreeRow(Row as usize),
-            (0, Hit::Overlay) => {}
+            (0, Hit::Overlay) => {
+                if let Some(crate::Interface::Overlays::Overlay::Menu(State)) = &mut self.Overlay {
+                    self.Pointer.Hover = Hit::Overlay;
+                    self.Pointer.Drag = State.PressScrollbar(X, Y).unwrap_or(DragState::Idle);
+                }
+            }
             (0, Hit::Inspector) => {}
             (1, _) | (2, _) => self.Pointer.Hover = Target,
             _ => {}
@@ -741,6 +746,11 @@ impl App {
                     Repaint = true;
                 }
             }
+            DragState::MenuThumb { Level, Grab } => {
+                if let Some(crate::Interface::Overlays::Overlay::Menu(State)) = &mut self.Overlay {
+                    Repaint = State.DragScrollbar(Level, Y - Grab);
+                }
+            }
             DragState::Text { Target: Owner } => {
                 crate::Interface::Overlays::DragText(self, Owner, X);
                 Repaint = true;
@@ -755,7 +765,7 @@ impl App {
         let (Target, _) = self.Hits.Find(X, Y);
         let (Control, Shift, _) = Modifiers();
         if self.Overlay.is_some() {
-            crate::Interface::Overlays::OverlayWheel(self, Delta);
+            crate::Interface::Overlays::OverlayWheel(self, Delta, X, Y);
             return;
         }
         match Target {
