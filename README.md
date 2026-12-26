@@ -181,3 +181,7 @@ Flux has a short set of non-negotiable rules. Read them before contributing:
 | Settings, session, shortcuts, themes, module trust, menu usage | `%APPDATA%\Flux\` |
 | Installed modules, crash reports, indexes, folder size cache, backups | `%LOCALAPPDATA%\Flux\` |
 | Portable mode | `Data\` next to `Flux.exe` when a `Flux.portable` file exists |
+
+## Special thanks
+
+- [DarkBullNull](https://github.com/DarkBullNull), for safer folder conflict handling and for fixing context menus, folder thumbnails and the file list.
