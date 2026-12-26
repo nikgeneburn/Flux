@@ -68,6 +68,7 @@ pub enum Event {
     FolderSize { Token: u64, Bytes: u64, Files: u64, Folders: u64, Done: bool },
     Module(ModuleEvent),
     ShellMenu(crate::Platform::Menus::Extensions::ShellMenuUpdate),
+    SystemProperties(Result<(), String>),
     FolderSizes(Vec<(PathBuf, crate::FileSystem::Sizes::FolderSize)>),
     Reveal(PathBuf, bool),
     Update(crate::Services::Update::UpdateEvent),
@@ -100,6 +101,7 @@ pub enum DragState {
     Column { Column: usize, StartX: f32, StartWidth: f32 },
     TabMove { Pane: usize, Index: usize, StartX: f32, Moved: bool },
     Thumb { Pane: usize, Grab: f32 },
+    MenuThumb { Level: usize, Grab: f32 },
     Text { Target: Hit },
 }
 
@@ -165,6 +167,7 @@ pub struct App {
     pub Modules: ModuleHost,
     pub ShellMenus: Option<crate::Platform::Menus::Extensions::ShellMenus>,
     pub ShellUsage: crate::Interface::Overlays::Menu::Native::ShellUsage,
+    pub OpeningSystemProperties: bool,
     pub Performance: Performance,
     pub Sidebar: SidebarState,
     pub Inspector: InspectorState,
@@ -423,6 +426,7 @@ impl App {
             Modules,
             ShellMenus: None,
             ShellUsage: Default::default(),
+            OpeningSystemProperties: false,
             Performance: Performance::New(),
             Sidebar: SidebarState::default(),
             Inspector: InspectorState::default(),
@@ -544,6 +548,18 @@ impl App {
     }
 
     fn OnMessage(&mut self, Message: u32, WParameter: WPARAM, LParameter: LPARAM) -> Option<LRESULT> {
+        if matches!(self.Overlay, Some(Overlay::Menu(_)))
+            && (matches!(Message, WM_CANCELMODE | WM_KILLFOCUS | WM_ENTERSIZEMOVE | WM_MOVE | WM_SIZE | WM_DPICHANGED | WM_DISPLAYCHANGE | WM_CLOSE)
+                || matches!(Message, WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN | WM_NCMBUTTONDOWN | WM_COPYDATA)
+                || (Message == WM_ACTIVATE && WParameter.0 & 0xFFFF == 0))
+        {
+            self.HideTip();
+            if matches!(self.Pointer.Drag, DragState::MenuThumb { .. }) {
+                self.Pointer.Drag = DragState::Idle;
+                Platform::Release();
+            }
+            self.CloseOverlay();
+        }
         let Scale = self.Scale();
         let PointX = ((LParameter.0 & 0xFFFF) as i16) as f32 / Scale;
         let PointY = (((LParameter.0 >> 16) & 0xFFFF) as i16) as f32 / Scale;
@@ -586,8 +602,8 @@ impl App {
                 self.OnTimer(WParameter.0);
                 Some(LRESULT(0))
             }
-            WM_MOUSEMOVE => {
-                if !self.Pointer.Tracking {
+            WM_MOUSEMOVE | Platform::Menus::Popup::MouseMove => {
+                if Message == WM_MOUSEMOVE && !self.Pointer.Tracking {
                     let mut Track = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.Window, dwHoverTime: 0 };
                     unsafe {
                         let _ = TrackMouseEvent(&mut Track);
@@ -602,6 +618,12 @@ impl App {
             }
             WM_MOUSELEAVE => {
                 self.Pointer.Tracking = false;
+                if let Some(Overlay::Menu(State)) = &self.Overlay {
+                    let (X, Y) = Platform::CursorClientPosition(self.Window);
+                    if State.PanelAt(X as f32 / Scale, Y as f32 / Scale).is_some() {
+                        return Some(LRESULT(0));
+                    }
+                }
                 self.TrackTip(Hit::Nothing);
                 if self.Pointer.Hover != Hit::Nothing {
                     self.Pointer.Hover = Hit::Nothing;
@@ -902,6 +924,7 @@ impl App {
             Event::FolderSize { Token, Bytes, Files, Folders, Done } => self.Inspector.AcceptSize(Token, Bytes, Files, Folders, Done),
             Event::Module(Update) => self.OnModuleEvent(Update),
             Event::ShellMenu(Update) => self.AcceptShellMenu(Update),
+            Event::SystemProperties(Result) => self.OnSystemProperties(Result),
             Event::FolderSizes(Results) => self.AcceptFolderSizes(Results),
             Event::Update(Outcome) => self.OnUpdate(Outcome),
             Event::Elevation(Ok(Some(Permit))) => {

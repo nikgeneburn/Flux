@@ -49,7 +49,8 @@ pub enum PromptPurpose {
     SecureDelete(Vec<PathBuf>),
     Elevate(PathBuf),
     FileLocks(crate::Control::Actions::FileLocks::LockPrompt),
-    Collision(u64),
+    Collision { Identifier: u64, Folders: bool },
+    NameConflict(u64),
     ArchivePassword(u64),
     ArchiveCreate(crate::Control::Actions::ArchiveWizard::Step),
     ModuleArgument(u32),
@@ -326,7 +327,7 @@ pub fn OverlayButton(App: &mut App, Target: Hit) {
             }
         }
         Hit::ModuleAction { Row, Action } => ModuleAction(App, Row as usize, Action),
-        Hit::MenuRow { Level, Index } => Menu::Activate(App, Level, Index as usize),
+        Hit::MenuRow { Level, Index } => Menu::Activate(App, Level as usize, Index as usize, false),
         Hit::SettingsRow(Index) => Menu::Settings::SettingsClick(App, Index),
         Hit::Completion { Pane, Index } => {
             let Pane = Pane as usize;
@@ -479,8 +480,14 @@ pub fn DragText(App: &mut App, Target: Hit, X: f32) {
     }
 }
 
-pub fn OverlayWheel(App: &mut App, Delta: f32) {
+pub fn OverlayWheel(App: &mut App, Delta: f32, X: f32, Y: f32) {
     match &mut App.Overlay {
+        Some(Overlay::Menu(State)) => {
+            if !State.Wheel(Delta, X, Y) {
+                return;
+            }
+            App.Pointer.Hover = Hit::Nothing;
+        }
         Some(Overlay::Palette(State)) => {
             let Steps = (Delta / 120.0 * 3.0) as isize;
             let Maximum = State.Items.len().saturating_sub(VisibleRows);
@@ -729,7 +736,7 @@ pub fn DrawOverlay(App: &mut App) {
         1 => DrawPalette(App, Shifted),
         2 => DrawPrompt(App, Shifted),
         3 => DrawModules(App, Shifted),
-        4 => Menu::DrawMenu(App),
+        4 => return Menu::DrawMenu(App, Reveal),
         _ => Menu::Settings::DrawSettings(App, Shifted),
     }
     if Reveal < 1.0 {

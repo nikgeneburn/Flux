@@ -63,7 +63,7 @@ fn FileLockWindowConfirmsOnlyTheFailedDeletion() {
     let Some(Overlay::Menu(State)) = &App.Overlay else { panic!("Missing file menu") };
     let Command = FromIdentifier("File.WhatsUsingThisFile").unwrap();
     let Index = State.Entries.iter().position(|Entry| matches!(Entry.Action, Some(Menu::MenuAction::Run(Action)) if Action == Command)).unwrap();
-    Menu::Activate(&mut App, 0, Index);
+    Menu::Activate(&mut App, 0, Index, false);
     Until(&mut App, |App| matches!(&App.Overlay, Some(Overlay::Prompt(Prompt)) if matches!(Prompt.Purpose, PromptPurpose::Information)));
     let Some(Overlay::Prompt(Report)) = &App.Overlay else { unreachable!() };
     assert!(Report.Message.contains(&format!("PID {}", std::process::id())), "{}", Report.Message);

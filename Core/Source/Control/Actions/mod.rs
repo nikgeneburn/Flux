@@ -4,10 +4,10 @@ pub mod FileLocks;
 
 use super::Commands::Command;
 use crate::Application::{App, Deferred, Focus, RenameState};
-use crate::Control::Session::Undo::{Purpose, RecordFor};
+use crate::Control::Session::Undo::Purpose;
 use crate::FileSystem::Enumerate::{self, Exists};
-use crate::FileSystem::Operations::{CollisionChoice, CollisionQuery, Notification, Operation, Request};
-use crate::FileSystem::{IsSameOrInside, Location, SamePath, UniqueName, ValidateName};
+use crate::FileSystem::Operations::{CollisionChoice, CollisionKind, CollisionQuery, Notification, Operation, Request};
+use crate::FileSystem::{IsSameOrInside, LeafName, Location, SamePath, UniqueName, ValidateName};
 use crate::Interface::Overlays::{Overlay, Prompt, PromptPurpose};
 use crate::Interface::Widgets::LineEdit;
 use crate::Platform::Clipboard;
@@ -258,8 +258,7 @@ impl App {
             }
         }
         let Roots = match &Reason {
-            Purpose::Undo(Record) => Record.ArchiveRoots.clone(),
-            Purpose::Redo(Roots) => Roots.clone(),
+            Purpose::Undo(Record) | Purpose::Redo(Record) => Record.ArchiveRoots.clone(),
             Purpose::Normal => self.ExpectedArchiveRoots(&Value),
         };
         self.StartPhysicalOperation(Value, Reason, None, Roots);
@@ -287,36 +286,28 @@ impl App {
                 }
             }
             Notification::Collision { Identifier, Query } => {
-                self.OperationPrompts.push_back(CollisionPrompt(Identifier, &Query));
+                let AllowRename = matches!(self.Purposes.get(&Identifier), Some(Purpose::Normal));
+                self.OperationPrompts.push_back(CollisionPrompt(Identifier, &Query, AllowRename));
                 self.NextOperationPrompt();
             }
             Notification::Finished { Identifier, mut Summary } => {
                 self.Operations.retain(|Running| Running.Identifier != Identifier);
-                self.OperationPrompts.retain(|Prompt| !matches!(Prompt.Purpose, PromptPurpose::Collision(Owner) if Owner == Identifier));
+                self.OperationPrompts.retain(|Prompt| !matches!(Prompt.Purpose, PromptPurpose::Collision { Identifier: Owner, .. } | PromptPurpose::NameConflict(Owner) if Owner == Identifier));
+                let Folders = Summary.Created.iter()
+                    .chain(&Summary.Removed)
+                    .chain(&Summary.Replaced)
+                    .chain(Summary.Moved.iter().flat_map(|(Source, Destination)| [Source, Destination]))
+                    .filter_map(|Item| Item.parent())
+                    .collect();
+                self.Media.FoldersChanged(Folders);
                 if let Some(Overlay::Prompt(Current)) = &self.Overlay {
-                    if matches!(Current.Purpose, PromptPurpose::Collision(Owner) if Owner == Identifier) {
+                    if matches!(Current.Purpose, PromptPurpose::Collision { Identifier: Owner, .. } | PromptPurpose::NameConflict(Owner) if Owner == Identifier) {
                         self.CloseOverlay();
                     }
                 }
                 let Reason = self.Purposes.remove(&Identifier).unwrap_or(Purpose::Normal);
                 let Failed = !Summary.Errors.is_empty();
-                match Reason {
-                    Purpose::Normal => {
-                        if let Some(Record) = RecordFor(&Summary) {
-                            self.Undo.Push(Record);
-                        }
-                    }
-                    Purpose::Undo(Record) => {
-                        if !Failed && !Summary.Cancelled {
-                            self.Undo.PushUndone(Record);
-                        }
-                    }
-                    Purpose::Redo(_) => {
-                        if let Some(Record) = RecordFor(&Summary) {
-                            self.Undo.PushDone(Record);
-                        }
-                    }
-                }
+                self.Undo.Finish(Reason, &Summary);
                 let ArchiveWork = !Summary.ArchiveRoots.is_empty();
                 if ArchiveWork {
                     let Created = Summary.Created.first().cloned();
@@ -437,7 +428,7 @@ impl App {
         }
     }
 
-    pub fn OnPromptResult(&mut self, Value: Prompt, Button: Option<usize>) {
+    pub fn OnPromptResult(&mut self, mut Value: Prompt, Button: Option<usize>) {
         let Toggle = Value.Toggle.as_ref().is_some_and(|(_, State)| *State);
         match Value.Purpose {
             PromptPurpose::ArchiveCreate(Step) => {
@@ -477,15 +468,34 @@ impl App {
                     return;
                 }
             }
-            PromptPurpose::Collision(Identifier) => {
-                let Choice = match Button {
-                    Some(0) => CollisionChoice::Replace,
-                    Some(1) => CollisionChoice::Skip,
-                    Some(2) => CollisionChoice::KeepBoth,
-                    _ => CollisionChoice::Cancel,
+            PromptPurpose::Collision { Identifier, Folders } => {
+                let Choices = if Folders {
+                    [CollisionChoice::Merge, CollisionChoice::KeepBoth, CollisionChoice::Skip]
+                } else {
+                    [CollisionChoice::Replace, CollisionChoice::Skip, CollisionChoice::KeepBoth]
                 };
+                let Choice = Button.and_then(|Index| Choices.get(Index)).cloned().unwrap_or(CollisionChoice::Cancel);
                 if let Some(Running) = self.Operations.iter().find(|Running| Running.Identifier == Identifier) {
                     Running.Resolve(Choice, Toggle);
+                }
+            }
+            PromptPurpose::NameConflict(Identifier) => {
+                let Choice = if Button != Some(0) {
+                    CollisionChoice::Cancel
+                } else if let Some(Field) = &Value.Input {
+                    let Input = Field.View.Value();
+                    if let Err(Message) = ValidateName(&Input) {
+                        Value.Title = "Invalid folder name".to_string();
+                        Value.Message = Message.to_string();
+                        self.ShowPrompt(Value);
+                        return;
+                    }
+                    CollisionChoice::Rename(Input.trim_end_matches([' ', '.']).to_string())
+                } else {
+                    CollisionChoice::Retry
+                };
+                if let Some(Running) = self.Operations.iter().find(|Running| Running.Identifier == Identifier) {
+                    Running.Resolve(Choice, false);
                 }
             }
             PromptPurpose::ModuleArgument(Index) => {
@@ -556,6 +566,28 @@ impl App {
         let mut Question = Prompt::New("Secure delete", &Message, &["Secure delete", "Cancel"], PromptPurpose::SecureDelete(Items)).Dangerous();
         Question.Default = 1;
         self.ShowPrompt(Question);
+    }
+
+    pub fn OpenSystemProperties(&mut self) {
+        if self.OpeningSystemProperties {
+            return;
+        }
+        self.OpeningSystemProperties = true;
+        let Sink = self.Sink.clone();
+        let Started = crate::Services::Workers::Spawn("System Properties", move || {
+            let Result = crate::Platform::Shell::ShowSystemProperties();
+            Sink.Send(crate::Application::Event::SystemProperties(Result));
+        });
+        if let Err(Error) = Started {
+            self.OnSystemProperties(Err(Error.to_string()));
+        }
+    }
+
+    pub fn OnSystemProperties(&mut self, Result: Result<(), String>) {
+        self.OpeningSystemProperties = false;
+        if let Err(Message) = Result {
+            self.Fail("Could not open system properties", &Message);
+        }
     }
 
     pub fn OfferElevation(&mut self, Folder: PathBuf) {
@@ -698,7 +730,7 @@ impl App {
         match self.Undo.TakeRedo() {
             Some(Record) => {
                 self.Inform(&format!("Redo: {}", Record.Title));
-                self.StartOperation(Record.Forward, Purpose::Redo(Record.ArchiveRoots));
+                self.StartOperation(Record.Forward.clone(), Purpose::Redo(Record));
             }
             None => self.Inform("Nothing to redo"),
         }
@@ -838,17 +870,33 @@ impl App {
     }
 }
 
-pub fn CollisionPrompt(Identifier: u64, Query: &CollisionQuery) -> Prompt {
+fn CollisionPrompt(Identifier: u64, Query: &CollisionQuery, AllowRename: bool) -> Prompt {
+    let Name = LeafName(&Query.Destination);
+    let Folder = Query.Destination.parent().map(|Parent| Parent.display().to_string()).unwrap_or_default();
+    if matches!(Query.Kind, CollisionKind::Rename(_) | CollisionKind::FixedDestination) {
+        let Title = if Query.DestinationIsDirectory { "Folder already exists" } else { "File already exists" };
+        let Purpose = PromptPurpose::NameConflict(Identifier);
+        if AllowRename && let CollisionKind::Rename(Suggested) = &Query.Kind {
+            let Message = format!("\"{Name}\" already exists in {Folder}.\n\nChoose a different name for \"{}\" to keep both items.", LeafName(&Query.Source));
+            return Prompt::New(Title, &Message, &["Rename", "Cancel"], Purpose).WithInput(Suggested);
+        }
+        let Message = format!("\"{Name}\" already exists in {Folder}.\n\nMove or rename the existing item, then retry.\n\nFrom: {}", Query.Source.display());
+        return Prompt::New(Title, &Message, &["Retry", "Cancel"], Purpose);
+    }
     let Describe = |IsDirectory: bool, Size: u64, Modified: i64| {
         if IsDirectory { format!("Folder · modified {}", FormatTime(Modified)) } else { format!("{} · modified {}", FluxSdk::Utilities::FormatSize(Size), FormatTime(Modified)) }
     };
     let Message = format!(
-        "\"{}\" already exists in {}.\n\nExisting:  {}\nIncoming:  {}\nFrom:      {}",
-        Query.Destination.file_name().map(|Name| Name.to_string_lossy().into_owned()).unwrap_or_default(),
-        Query.Destination.parent().map(|Parent| Parent.display().to_string()).unwrap_or_default(),
+        "\"{Name}\" already exists in {Folder}.\n\nExisting:  {}\nIncoming:  {}\nFrom:      {}",
         Describe(Query.DestinationIsDirectory, Query.DestinationSize, Query.DestinationModified),
         Describe(Query.SourceIsDirectory, Query.SourceSize, Query.SourceModified),
         Query.Source.display(),
     );
-    Prompt::New("Item already exists", &Message, &["Replace", "Skip", "Keep Both", "Cancel"], PromptPurpose::Collision(Identifier)).WithToggle("Do this for all conflicts")
+    if matches!(Query.Kind, CollisionKind::Folders) {
+        let Message = format!("{Message}\n\nMerge combines matching subfolders. File conflicts are handled separately.");
+        let Purpose = PromptPurpose::Collision { Identifier, Folders: true };
+        return Prompt::New("Folder already exists", &Message, &["Merge", "Keep Both", "Skip", "Cancel"], Purpose).WithToggle("Do this for all folder conflicts");
+    }
+    let Purpose = PromptPurpose::Collision { Identifier, Folders: false };
+    Prompt::New("Item already exists", &Message, &["Replace", "Skip", "Keep Both", "Cancel"], Purpose).WithToggle("Do this for all conflicts")
 }

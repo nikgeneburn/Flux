@@ -305,7 +305,7 @@ pub fn DrawInspector(App: &mut App, Area: Rect) {
     let Extension = Full.extension().map(|Extension| Extension.to_string_lossy().to_lowercase()).unwrap_or_default();
     let WantsThumbnail = Tab.Listing.Archive.is_none() && ImageExtensions.contains(&Extension.as_str());
     let Pixel = (PreviewArea.Height().max(PreviewArea.Width()) * Scale) as u32;
-    let Shown = if WantsThumbnail { App.Media.Thumbnail(&Full, Pixel, true) } else { None };
+    let Shown = if WantsThumbnail { App.Media.Thumbnail(Full.clone(), &Item, Pixel, true) } else { None };
     match Shown {
         Some((Image, Width, Height)) => {
             let Target = Fit(Width as f32 / Scale, Height as f32 / Scale, PreviewArea);

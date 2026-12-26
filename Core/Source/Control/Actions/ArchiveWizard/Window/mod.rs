@@ -47,7 +47,7 @@ fn Unlock(App: &App) -> bool {
 
 fn Extract(App: &mut App, Item: Command, Destination: &std::path::Path, Password: &str) -> bool {
     let Row = MenuRow(App, Item).unwrap();
-    Menu::Activate(App, 0, Row);
+    Menu::Activate(App, 0, Row, false);
     let Some(Deferred::ExtractFolder(Owner, Request)) = App.Deferred.pop() else { panic!("no destination picker requested") };
     App.ExtractInto(Owner, Request.into(), Destination.to_owned());
     Until(App, |App| Unlock(App) || !App.Archives.Busy());
@@ -84,13 +84,13 @@ fn ArchiveMenuAndPaletteCreateEncryptedSelectionAndExtractRequestedScope() {
     assert!(MenuRow(&App, Command::ExtractAll).is_none());
     let Row = MenuRow(&App, Command::Compress).unwrap();
     assert!(App.TabMut(0).FocusName(&"ignored.txt".encode_utf16().collect::<Vec<_>>(), false));
-    Menu::Activate(&mut App, 0, Row);
+    Menu::Activate(&mut App, 0, Row, false);
     assert!(App.Overlay.is_none());
     assert!(App.TabMut(0).FocusName(&"a.txt".encode_utf16().collect::<Vec<_>>(), false));
     assert!(App.TabMut(0).FocusName(&"b.txt".encode_utf16().collect::<Vec<_>>(), true));
     App.ShowContextMenu(0, 40.0, 40.0, true);
     let Row = MenuRow(&App, Command::Compress).unwrap();
-    Menu::Activate(&mut App, 0, Row);
+    Menu::Activate(&mut App, 0, Row, false);
     OverlayKey(&mut App, 0x20, true, false);
     Button(&mut App, "TAR");
     OverlayKey(&mut App, 13, false, false);
@@ -123,7 +123,7 @@ fn ArchiveMenuAndPaletteCreateEncryptedSelectionAndExtractRequestedScope() {
     App.ShowContextMenu(0, 40.0, 40.0, true);
     assert!(MenuRow(&App, Command::ExtractSelected).is_none());
     let Row = MenuRow(&App, Command::ExtractAll).unwrap();
-    Menu::Activate(&mut App, 0, Row);
+    Menu::Activate(&mut App, 0, Row, false);
     let Some(Deferred::ExtractFolder(Owner, Request)) = App.Deferred.pop() else { panic!("no destination picker requested") };
     App.ExtractInto(Owner, Request.into(), All.clone());
     Until(&mut App, |App| Unlock(App) || !App.Archives.Busy());
@@ -147,7 +147,7 @@ fn ArchiveMenuAndPaletteCreateEncryptedSelectionAndExtractRequestedScope() {
     App.TabMut(0).ClearSelection();
     App.ShowContextMenu(0, 40.0, 40.0, false);
     let Row = MenuRow(&App, Command::ExtractAll).unwrap();
-    Menu::Activate(&mut App, 0, Row);
+    Menu::Activate(&mut App, 0, Row, false);
     assert!(matches!(App.Deferred.pop(), Some(Deferred::ExtractFolder(..))));
     App.ShowContextMenu(0, 40.0, 40.0, false);
     assert!(MenuRow(&App, Command::ExtractAll).is_some());
