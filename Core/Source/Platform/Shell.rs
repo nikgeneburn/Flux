@@ -4,17 +4,19 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IDataObject};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IDataObject,
+};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos,
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, ILFree, KF_FLAG_DEFAULT, OAIF_ALLOW_REGISTRATION,
-    OAIF_EXEC, OPENASINFO, SEE_MASK_FLAG_NO_UI, SEE_MASK_INVOKEIDLIST, SHCreateDataObject, SHCreateItemFromParsingName, SHELLEXECUTEINFOW,
+    OAIF_EXEC, OPENASINFO, SEE_MASK_FLAG_NO_UI, SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC, SHCreateDataObject, SHCreateItemFromParsingName, SHELLEXECUTEINFOW,
     SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetKnownFolderPath, SHMultiFileProperties,
     SHOP_FILEPATH, SHObjectProperties, SHOpenWithDialog, SHParseDisplayName, SIGDN_FILESYSPATH, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{GUID, PCWSTR};
+use windows::core::{GUID, PCWSTR, w};
 
 pub struct OwnedPidl(pub *mut ITEMIDLIST);
 
@@ -59,29 +61,48 @@ pub fn ShellItem(Item: &Path) -> Option<IShellItem> {
     unsafe { SHCreateItemFromParsingName(PCWSTR(Wide.as_ptr()), None) }.ok()
 }
 
-fn Execute(Window: HWND, Item: &Path, Verb: Option<&str>) -> Result<(), String> {
-    let File = ShellPath(Item);
-    let Directory = Item.parent().map(ShellPath);
-    let VerbWide = Verb.map(WideString);
+fn Execute(Window: HWND, Options: SHELLEXECUTEINFOW) -> Result<(), String> {
     let mut Info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI,
+        fMask: Options.fMask | SEE_MASK_FLAG_NO_UI,
         hwnd: Window,
-        lpVerb: VerbWide.as_ref().map(|Text| PCWSTR(Text.as_ptr())).unwrap_or(PCWSTR::null()),
-        lpFile: PCWSTR(File.as_ptr()),
-        lpDirectory: Directory.as_ref().map(|Text| PCWSTR(Text.as_ptr())).unwrap_or(PCWSTR::null()),
         nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
+        ..Options
     };
     unsafe { ShellExecuteExW(&mut Info) }.map_err(|Error| Error.message())
 }
 
+fn ExecuteItem(Window: HWND, Item: &Path, Verb: Option<&str>) -> Result<(), String> {
+    let File = ShellPath(Item);
+    let Directory = Item.parent().map(ShellPath);
+    let VerbWide = Verb.map(WideString);
+    Execute(Window, SHELLEXECUTEINFOW {
+        fMask: SEE_MASK_INVOKEIDLIST,
+        lpVerb: VerbWide.as_ref().map(|Text| PCWSTR(Text.as_ptr())).unwrap_or(PCWSTR::null()),
+        lpFile: PCWSTR(File.as_ptr()),
+        lpDirectory: Directory.as_ref().map(|Text| PCWSTR(Text.as_ptr())).unwrap_or(PCWSTR::null()),
+        ..Default::default()
+    })
+}
+
 pub fn OpenItem(Window: HWND, Item: &Path) -> Result<(), String> {
-    Execute(Window, Item, None)
+    ExecuteItem(Window, Item, None)
 }
 
 pub fn RunAsAdministrator(Window: HWND, Item: &Path) -> Result<(), String> {
-    Execute(Window, Item, Some("runas"))
+    ExecuteItem(Window, Item, Some("runas"))
+}
+
+pub fn ShowSystemProperties() -> Result<(), String> {
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.ok().map_err(|Error| Error.message())?;
+    let Result = Execute(HWND::default(), SHELLEXECUTEINFOW {
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: w!("open"),
+        lpFile: w!("ms-settings:about"),
+        ..Default::default()
+    });
+    unsafe { CoUninitialize() };
+    Result
 }
 
 pub fn OpenWithDialog(Window: HWND, Item: &Path) -> Result<(), String> {

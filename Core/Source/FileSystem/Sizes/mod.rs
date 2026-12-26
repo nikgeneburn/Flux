@@ -24,6 +24,7 @@ pub struct FolderSize {
     pub Bytes: u64,
     pub Files: u64,
     pub Folders: u64,
+    pub FileHash: u64,
     pub Complete: bool,
 }
 
@@ -551,7 +552,7 @@ impl Service {
                 if !Item.Alive || (!Item.Scanned && Item.Bytes == 0) {
                     continue;
                 }
-                let Value = FolderSize { Bytes: Item.Bytes, Files: Item.Files, Folders: Item.Folders, Complete: Item.Scanned && Item.Unknown == 0 };
+                let Value = FolderSize { Bytes: Item.Bytes, Files: Item.Files, Folders: Item.Folders, FileHash: Item.Hash, Complete: Item.Scanned && Item.Unknown == 0 };
                 if self.Sent.get(Index) != Some(&Value) {
                     self.Sent.insert(*Index, Value);
                     Changes.push((Folder.clone(), Value));

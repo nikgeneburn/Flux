@@ -13,7 +13,7 @@ use windows::Win32::UI::Shell::{
     CMINVOKECOMMANDINFOEX, GCS_HELPTEXTW, IContextMenu, IContextMenu2, IContextMenu3,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, DispatchMessageW, GetMenuItemCount, GetMenuItemInfoW, GetMessageW, HMENU, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
+    CreatePopupMenu, DispatchMessageW, GetMenuItemCount, GetMenuItemInfoW, GetMessageW, HBMMENU_CALLBACK, HBMMENU_POPUP_MINIMIZE, HMENU, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
     MFT_SEPARATOR, MIIM_BITMAP, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
     SW_SHOWNORMAL, TranslateMessage, WM_APP, WM_INITMENUPOPUP, WM_QUIT,
 };
@@ -266,8 +266,7 @@ fn Populate(Second: Option<&IContextMenu2>, Third: Option<&IContextMenu3>, Child
 }
 
 fn MenuImage(Bitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<Pixels> {
-    let Value = Bitmap.0 as isize;
-    if Value <= 11 {
+    if Bitmap == HBMMENU_CALLBACK || Bitmap.0.addr() <= HBMMENU_POPUP_MINIMIZE.0.addr() {
         return None;
     }
     MenuBitmapPixels(Bitmap)
