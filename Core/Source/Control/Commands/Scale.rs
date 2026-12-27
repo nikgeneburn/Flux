@@ -30,15 +30,14 @@ impl App {
         self.Pointer.X *= Ratio;
         self.Pointer.Y *= Ratio;
         self.Pointer.Hover = Hit::Nothing;
-        if let Some(Overlay::Menu(Menu)) = &mut self.Overlay {
-            Menu.X *= Ratio;
-            Menu.Y *= Ratio;
-        }
     }
 
     pub fn ChangeInterfaceScale(&mut self, Item: Command) {
         if !matches!(self.Pointer.Drag, DragState::Idle) {
             return;
+        }
+        if matches!(self.Overlay, Some(Overlay::Menu(_))) {
+            self.CloseOverlay();
         }
         let (Width, Height) = self.Draw.PixelSize();
         let Limit = ScaleLimit(self.MonitorDpi, Width, Height);
