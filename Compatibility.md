@@ -24,6 +24,8 @@ Normal and administrator windows under the same Windows account use the same `Se
 
 - INI format, UTF-8, `Key=Value`, section and key names case-insensitive.
 - Saving Settings.ini loads the existing file first and updates only the keys Flux owns, so keys from newer versions or written by hand survive.
+- `InterfaceScale` in the `[Flux]` section of `Settings.ini` is an integer percentage from 70 to 200, relative to the monitor DPI. Missing or invalid values default to 100.
+- `View.IncreaseScale`, `View.DecreaseScale` and `View.ResetScale` control the whole interface. `View.ZoomIn` and `View.ZoomOut` keep their existing item size behavior. `NumPlus` and `NumMinus` name the numeric keypad keys.
 - Values that fail to parse fall back to the default for that key only; the rest of the file still applies.
 - Boolean values are `true`/`false`. Numbers are plain decimal. Paths are absolute Windows paths.
 - Command identifiers used in Keybindings.ini (`View.ToggleAnimations`, `App.OpenSettings`, ...) are permanent. A command that is replaced keeps its identifier as an alias that runs the replacement.
