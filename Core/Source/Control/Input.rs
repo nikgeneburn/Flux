@@ -451,7 +451,7 @@ impl App {
                     self.Pointer.Drag = State.PressScrollbar(X, Y).unwrap_or(DragState::Idle);
                 }
             }
-            (0, Hit::Inspector) => {}
+            (0, Hit::PreviewTrack | Hit::PreviewThumb) => self.PressPreviewScrollbar(Target, Area, Y),
             (1, _) | (2, _) => self.Pointer.Hover = Target,
             _ => {}
         }
@@ -689,7 +689,7 @@ impl App {
             Repaint = true;
         }
         match self.Pointer.Drag.clone() {
-            DragState::Idle => {}
+            DragState::Idle | DragState::PreviewTrack => {}
             DragState::Pending { Pane, X: StartX, Y: StartY, .. } => {
                 if !Platform::KeyDown(0x01) {
                     self.Pointer.Drag = DragState::Idle;
@@ -780,6 +780,7 @@ impl App {
                     Repaint = State.DragScrollbar(Level, Y - Grab);
                 }
             }
+            DragState::PreviewThumb { Grab } => Repaint = self.DragPreviewScrollbar(Y - Grab),
             DragState::Text { Target: Owner } => {
                 crate::Interface::Overlays::DragText(self, Owner, X);
                 Repaint = true;
@@ -797,7 +798,7 @@ impl App {
             crate::Interface::Overlays::OverlayWheel(self, Delta, X, Y);
             return;
         }
-        match Target {
+        match Target.WheelTarget() {
             Hit::List { Pane } | Hit::ScrollThumb { Pane } | Hit::ScrollTrack { Pane } | Hit::Header { Pane, .. } => {
                 let Pane = Pane as usize;
                 if Control {

@@ -19,6 +19,7 @@ Flux is a native Windows file manager with a Win32 and Direct2D interface and no
 - True folder sizes: the Size column shows everything inside each folder, computed in the background, cached on disk, verified with per-folder content hashes and kept current by a live change watcher
 - Sidebar with collapsible Favorites, Recent and folder tree, plus drives with a blue-to-red usage bar
 - Inspector panel with previews of images, text and binary files, folder sizes and quick actions
+- Text previews with line numbers and a draggable scrollbar. Wrapped lines keep their original number.
 - Open `.zip`, `.7z`, `.rar`, `.tar`, `.tar.gz` and `.tgz` in a tab. Browse and filter their contents without installing a separate archiver. Compatible unencrypted ZIPs retain Windows' existing editing support.
 - **Extract selected** or **Extract all** writes into a folder you choose. If a destination name already exists, choose a different or empty folder; extraction does not silently merge trees or replace files.
 - **Compress to archive** creates ZIP, 7z, TAR or TAR.GZ from selected files and folders. Choose 7z to encrypt filenames as well as contents. ZIP encryption protects file data but leaves names visible; its writer accepts passwords of up to 99 printable ASCII characters. TAR and gzip do not support passwords, so Flux offers encrypted 7z instead. RAR, including encrypted RAR, is read-only.
