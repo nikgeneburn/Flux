@@ -836,7 +836,7 @@ impl App {
         }
         let Scale = self.Scale();
         let (X, Y) = (Request.X as f32 / Scale, Request.Y as f32 / Scale);
-        let (Target, _) = self.Hits.Find(X, Y);
+        let Target = self.Hits.DropTarget(X, Y);
         let mut Hover: Option<DropHover> = None;
         let mut Destination: Option<PathBuf> = None;
         let mut RequiredArchive = None;
@@ -847,7 +847,7 @@ impl App {
                     self.DropHover = None;
                     return Refuse;
                 }
-                let Under = FileView::HitItem(self, Pane, X, Y).map(|Position| self.Tab(Pane).Order[Position]);
+                let Under = FileView::HitCell(self, Pane, X, Y).map(|Position| self.Tab(Pane).Order[Position]);
                 let mut Over = Under.filter(|&Index| self.Tab(Pane).Listing.IsDirectory(Index));
                 if let Some(Index) = Under.filter(|_| Over.is_none() && !self.Tab(Pane).NativeArchive()) {
                     let Item = self.Tab(Pane).Listing.FullPath(Index);

@@ -5,6 +5,7 @@ use crate::Control::Commands::Command;
 use crate::FileSystem::Sorting::SortKey;
 use crate::Interface::{Hit, Rect};
 use crate::Platform;
+use std::borrow::Cow;
 
 const Delay: u32 = 550;
 const Chained: u32 = 60;
@@ -24,7 +25,8 @@ impl Default for TipState {
 
 impl TipState {
     fn AtPointer(&self, Hover: Hit, Hits: &crate::Interface::HitList, X: f32, Y: f32) -> bool {
-        self.Target != Hit::Nothing && self.Target == Hover && Hits.Find(X, Y).0 == self.Target
+        let Target = self.Target.PointerTarget();
+        Target != Hit::Nothing && Target == Hover && Hits.Find(X, Y).0 == Target
     }
 }
 
@@ -211,7 +213,22 @@ fn EntryText(Purpose: &MenuPurpose, Entry: &MenuEntry) -> Option<String> {
     Some(Text.to_string())
 }
 
-pub fn Text(App: &App, Target: Hit) -> Option<String> {
+enum TipText<'a> {
+    FileName(&'a [u16]),
+    Message(String),
+}
+
+fn Text(App: &App, Target: Hit) -> Option<TipText<'_>> {
+    if let Hit::FileName { Pane, Index, .. } = Target {
+        if crate::Interface::FileView::NameTip(App, Pane) != Some(Target) {
+            return None;
+        }
+        return Some(TipText::FileName(App.Tab(Pane as usize).Listing.Name(Index)));
+    }
+    Message(App, Target).map(TipText::Message)
+}
+
+fn Message(App: &App, Target: Hit) -> Option<String> {
     let Fixed = match Target {
         Hit::Run(Item) => ForCommand(Item),
         Hit::Minimize => "Minimize Flux to the taskbar.",
@@ -254,6 +271,10 @@ pub fn Text(App: &App, Target: Hit) -> Option<String> {
 
 impl App {
     pub fn TrackTip(&mut self, Target: Hit) {
+        let Target = match Target {
+            Hit::List { Pane } => crate::Interface::FileView::NameTip(self, Pane).unwrap_or(Hit::Nothing),
+            Other => Other,
+        };
         if self.Tip.Target == Target {
             return;
         }
@@ -263,7 +284,7 @@ impl App {
         }
         self.Tip = TipState { Target, Shown: false };
         Platform::StopTimer(self.Window, Platform::TimerTooltip);
-        if Text(self, Target).is_some() {
+        if matches!(Target, Hit::FileName { .. }) || Text(self, Target).is_some() {
             Platform::StartTimer(self.Window, Platform::TimerTooltip, if WasShown { Chained } else { Delay });
         }
         if WasShown {
@@ -309,10 +330,25 @@ pub fn Draw(App: &mut App) {
         App.HideTip();
         return;
     };
-    let Wide: Vec<u16> = Content.encode_utf16().collect();
     let Colors = App.Theme.Colors.clone();
-    let Width = App.Draw.Measure(&Wide, crate::Interface::Style::Body).min(MaxWidth) + 2.0;
-    let Height = App.Draw.WrappedHeight(&Wide, Width, false);
+    let (Wide, Preferred, Name) = match Content {
+        TipText::FileName(Text) => {
+            let mut Cached = App.Draw.HoveredName.borrow_mut();
+            let Preferred = Cached.Measure(&App.Draw, Text).min(MaxWidth) + 2.0;
+            let Margin = Padding * 2.0 + 8.0;
+            let Layout = Cached.Layout(&App.Draw, Preferred, App.Width - Margin, App.Height - Margin, false);
+            (Cow::Borrowed(Text), Preferred, Layout)
+        }
+        TipText::Message(Text) => {
+            let Buffer: Vec<u16> = Text.encode_utf16().collect();
+            let Preferred = App.Draw.Measure(&Buffer, crate::Interface::Style::Body).min(MaxWidth) + 2.0;
+            (Cow::Owned(Buffer), Preferred, None)
+        }
+    };
+    let (Width, Height) = match &Name {
+        Some(Layout) => (Layout.Width, Layout.Height),
+        None => (Preferred, App.Draw.WrappedHeight(&Wide, Preferred, false)),
+    };
     let BoxWidth = Width + Padding * 2.0;
     let BoxHeight = Height + Padding * 2.0;
     let WorkArea = match &App.Overlay {
@@ -325,6 +361,7 @@ pub fn Draw(App: &mut App) {
     let Top = if Below + BoxHeight <= Bounds.Bottom { Below } else { (App.Pointer.Y - 8.0 - BoxHeight).max(Bounds.Top) };
     let Box = Rect::New(Left, Top, BoxWidth, BoxHeight);
     if WorkArea.is_some() {
+        let Wide = Wide.into_owned();
         let mut Overlay = App.Overlay.take();
         if let Some(Overlay::Menu(State)) = &mut Overlay {
             if let Err(Error) = State.DrawTip(App, Box, &Wide, Padding) {
@@ -339,7 +376,11 @@ pub fn Draw(App: &mut App) {
     App.Draw.FillRounded(Rect::New(Box.Left + 1.0, Box.Top + 2.0, Box.Width(), Box.Height()), 6.0, Colors.Scrim);
     App.Draw.FillRounded(Box, 6.0, Colors.Raised);
     App.Draw.StrokeRounded(Box, 6.0, Colors.BorderStrong, 1.0);
-    App.Draw.Wrapped(&Wide, Rect::New(Box.Left + Padding, Box.Top + Padding, Width, Height + 4.0), Colors.Text, false);
+    if let Some(Layout) = Name {
+        App.Draw.DrawName(&Layout, Box.Left + Padding, Box.Top + Padding, Colors.Text);
+    } else {
+        App.Draw.Wrapped(&Wide, Rect::New(Box.Left + Padding, Box.Top + Padding, Width, Height + 4.0), Colors.Text, false);
+    }
 }
 
 #[cfg(test)]
