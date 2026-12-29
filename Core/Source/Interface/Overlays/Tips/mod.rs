@@ -3,6 +3,7 @@ use super::Overlay;
 use crate::Application::App;
 use crate::Control::Commands::Command;
 use crate::FileSystem::Sorting::SortKey;
+use crate::Interface::FileView::Columns::CountText;
 use crate::Interface::{Hit, Rect};
 use crate::Platform;
 use std::borrow::Cow;
@@ -243,6 +244,13 @@ fn Message(App: &App, Target: Hit) -> Option<String> {
         }
         Hit::TabClose { .. } => "Close this tab. Middle-clicking a tab also closes it.",
         Hit::TabNew { .. } => "Open a new tab showing the current folder.",
+        Hit::TabOverflow { Pane, Index, Right } => {
+            let Tabs = &App.Panes.get(Pane as usize)?.Tabs;
+            let Index = Index as usize;
+            let Tab = Tabs.get(Index)?;
+            let (Hidden, Side) = if Right { (Tabs.len() - Index, "right") } else { (Index + 1, "left") };
+            return Some(format!("{} hidden to the {Side}. Click to switch to {}.", CountText(Hidden, "tab"), Tab.Header.Title));
+        }
         Hit::Crumb { .. } => "Open this folder. Drop files here to move them into it.",
         Hit::CrumbMenu { .. } => "Show the folders inside, to jump straight to one.",
         Hit::Address { .. } => "Click to type a path. Also accepts locations such as shell:Downloads.",
