@@ -6,6 +6,8 @@ pub mod Theme;
 pub mod Widgets;
 
 use crate::Control::Commands::Command;
+use std::cell::RefCell;
+use std::rc::Rc;
 use Theme::{Color, Metrics};
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -23,7 +25,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::{BOOL, HSTRING};
@@ -117,6 +119,7 @@ pub enum Hit {
     Header { Pane: u8, Column: u8 },
     HeaderResize { Pane: u8, Column: u8 },
     List { Pane: u8 },
+    FileName { Pane: u8, Token: u64, Index: u32 },
     ScrollThumb { Pane: u8 },
     ScrollTrack { Pane: u8 },
     Split(Splitter),
@@ -149,11 +152,13 @@ pub enum CursorShape {
 #[derive(Default)]
 pub struct HitList {
     Items: Vec<(Rect, Hit)>,
+    pub Names: [FileView::NameHits; 2],
 }
 
 impl HitList {
     pub fn Clear(&mut self) {
         self.Items.clear();
+        self.Names = Default::default();
     }
 
     pub fn Push(&mut self, Area: Rect, Target: Hit) {
@@ -162,8 +167,17 @@ impl HitList {
         }
     }
 
+    fn At(&self, X: f32, Y: f32) -> impl Iterator<Item = (Hit, Rect)> + '_ {
+        self.Items.iter().rev().filter(move |(Area, _)| Area.Contains(X, Y)).map(|&(Area, Target)| (Target, Area))
+    }
+
     pub fn Find(&self, X: f32, Y: f32) -> (Hit, Rect) {
-        self.Items.iter().rev().find(|(Area, _)| Area.Contains(X, Y)).map(|(Area, Target)| (*Target, *Area)).unwrap_or((Hit::Nothing, Rect::default()))
+        let (Target, Area) = self.At(X, Y).next().unwrap_or((Hit::Nothing, Rect::default()));
+        (Target.PointerTarget(), Area)
+    }
+
+    pub fn DropTarget(&self, X: f32, Y: f32) -> Hit {
+        self.At(X, Y).map(|(Target, _)| Target).find(|Target| !matches!(Target, Hit::FileName { .. })).unwrap_or(Hit::Nothing)
     }
 
     pub fn AreaOf(&self, Target: Hit) -> Option<Rect> {
@@ -172,6 +186,13 @@ impl HitList {
 }
 
 impl Hit {
+    fn PointerTarget(self) -> Hit {
+        match self {
+            Hit::FileName { Pane, .. } => Hit::List { Pane },
+            Other => Other,
+        }
+    }
+
     pub fn Cursor(self) -> CursorShape {
         match self {
             Hit::Address { .. } | Hit::Filter { .. } | Hit::PaletteInput | Hit::PromptInput => CursorShape::Text,
@@ -200,6 +221,50 @@ pub enum Align {
     Right,
 }
 
+#[derive(PartialEq)]
+struct NameBounds {
+    Preferred: f32,
+    MaxWidth: f32,
+    MaxHeight: f32,
+    Centered: bool,
+}
+
+struct NameLayout {
+    Layout: IDWriteTextLayout,
+    Bounds: NameBounds,
+    Width: f32,
+    Height: f32,
+}
+
+#[derive(Default)]
+struct NameCache {
+    Text: Vec<u16>,
+    Width: f32,
+    Layouts: [Option<Rc<NameLayout>>; 2],
+}
+
+impl NameCache {
+    fn Measure(&mut self, Draw: &Renderer, Text: &[u16]) -> f32 {
+        if self.Text != Text {
+            self.Text.clear();
+            self.Text.extend_from_slice(Text);
+            self.Width = Draw.Measure(Text, Style::Body);
+            self.Layouts = Default::default();
+        }
+        self.Width
+    }
+
+    fn Layout(&mut self, Draw: &Renderer, Preferred: f32, MaxWidth: f32, MaxHeight: f32, Centered: bool) -> Option<Rc<NameLayout>> {
+        let Bounds = NameBounds { Preferred, MaxWidth, MaxHeight, Centered };
+        if let Some(Cached) = self.Layouts.iter().flatten().find(|Item| Item.Bounds == Bounds) {
+            return Some(Rc::clone(Cached));
+        }
+        let Layout = Rc::new(Draw.LayoutName(&self.Text, Bounds)?);
+        self.Layouts[1] = self.Layouts[0].replace(Rc::clone(&Layout));
+        Some(Layout)
+    }
+}
+
 pub struct Renderer {
     Factory: ID2D1Factory,
     Write: IDWriteFactory,
@@ -210,6 +275,8 @@ pub struct Renderer {
     Formats: Vec<IDWriteTextFormat>,
     WrapFormat: Option<IDWriteTextFormat>,
     MonoWrapFormat: Option<IDWriteTextFormat>,
+    SelectedName: RefCell<NameCache>,
+    HoveredName: RefCell<NameCache>,
     Scratch: Vec<u16>,
     pub Dpi: f32,
     pub Generation: u64,
@@ -241,6 +308,8 @@ impl Renderer {
             Formats: Vec::new(),
             WrapFormat: None,
             MonoWrapFormat: None,
+            SelectedName: Default::default(),
+            HoveredName: Default::default(),
             Scratch: Vec::with_capacity(512),
             Dpi,
             Generation: crate::Services::Workers::NewIdentifier(),
@@ -304,13 +373,22 @@ impl Renderer {
         Formats.push(self.CreateFormat(IconFamily, 12.0, DWRITE_FONT_WEIGHT_NORMAL, false)?);
         Formats.push(self.CreateFormat(IconFamily, 10.0, DWRITE_FONT_WEIGHT_NORMAL, false)?);
         Formats.push(self.CreateFormat(&Family, Sizes.FontSize + 2.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?);
+        self.ClearNameCaches();
         self.Formats = Formats;
         self.WrapFormat = Some(self.CreateFormat(&Family, Sizes.FontSize, DWRITE_FONT_WEIGHT_NORMAL, true)?);
         self.MonoWrapFormat = Some(self.CreateFormat(MonoFamily, Sizes.SmallFontSize, DWRITE_FONT_WEIGHT_NORMAL, true)?);
         Ok(())
     }
 
+    fn ClearNameCaches(&mut self) {
+        *self.SelectedName.get_mut() = NameCache::default();
+        *self.HoveredName.get_mut() = NameCache::default();
+    }
+
     pub fn SetDpi(&mut self, Dpi: f32) {
+        if self.Dpi != Dpi {
+            self.ClearNameCaches();
+        }
         self.Dpi = Dpi;
         if let Some(Target) = &self.Target {
             unsafe { Target.SetDpi(Dpi, Dpi) };
@@ -561,6 +639,32 @@ impl Renderer {
 
     fn Layout(&self, Text: &[u16], Format: &IDWriteTextFormat, Width: f32) -> Option<IDWriteTextLayout> {
         unsafe { self.Write.CreateTextLayout(Text, Format, Width.max(1.0), 100000.0) }.ok()
+    }
+
+    fn LayoutName(&self, Name: &[u16], Bounds: NameBounds) -> Option<NameLayout> {
+        let mut Width = Bounds.Preferred.min(Bounds.MaxWidth).max(1.0);
+        let Layout = self.Layout(Name, self.WrapFormat.as_ref()?, Width)?;
+        let mut Metrics = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            Layout.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK).ok()?;
+            if Bounds.Centered {
+                Layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER).ok()?;
+            }
+            Layout.GetMetrics(&mut Metrics).ok()?;
+            if Metrics.height.ceil() > Bounds.MaxHeight && Width < Bounds.MaxWidth {
+                Width = Bounds.MaxWidth;
+                Layout.SetMaxWidth(Width).ok()?;
+                Layout.GetMetrics(&mut Metrics).ok()?;
+            }
+        }
+        Some(NameLayout { Layout, Bounds, Width, Height: Metrics.height.ceil() })
+    }
+
+    fn DrawName(&self, Name: &NameLayout, X: f32, Y: f32, Value: Color) {
+        if let Some((Target, Brush)) = self.Paint(Value) {
+            let Origin = windows_numerics::Vector2 { X, Y };
+            unsafe { Target.DrawTextLayout(Origin, &Name.Layout, Brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };
+        }
     }
 
     pub fn Measure(&self, Text: &[u16], Kind: Style) -> f32 {

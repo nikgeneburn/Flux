@@ -726,6 +726,7 @@ fn DrawModules(App: &mut App, Window: Rect) {
 }
 
 pub fn DrawOverlay(App: &mut App) {
+    super::FileView::DrawExpandedName(App);
     DrawCompletions(App);
     let Kind = match &App.Overlay {
         None => 0u64,
