@@ -465,6 +465,7 @@ impl App {
             (0, Hit::Overlay) => {
                 if let Some(crate::Interface::Overlays::Overlay::Menu(State)) = &mut self.Overlay {
                     self.Pointer.Hover = Hit::Overlay;
+                    self.Pointer.Pressed = Hit::Overlay;
                     self.Pointer.Drag = State.PressScrollbar(X, Y).unwrap_or(DragState::Idle);
                 }
             }
@@ -593,8 +594,9 @@ impl App {
             DragState::Split { .. } | DragState::Column { .. } => self.SaveSettings(),
             _ => {}
         }
-        let MenuSlide = matches!((Pressed, Target), (Hit::MenuRow { .. }, Hit::MenuRow { .. }));
-        if Button == 0 && IsButtonHit(Target) && (Target == Pressed || MenuSlide) {
+        let ListSlide = matches!(Drag, DragState::Idle)
+            && matches!((Pressed, Target), (Hit::MenuRow { .. } | Hit::Overlay, Hit::MenuRow { .. }) | (Hit::Completion { .. }, Hit::Completion { .. }) | (Hit::PaletteRow(_), Hit::PaletteRow(_)));
+        if Button == 0 && IsButtonHit(Target) && (Target == Pressed || ListSlide) {
             self.Click(Target, X, Y);
         }
         if Button == 1 {
