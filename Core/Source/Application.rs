@@ -102,6 +102,8 @@ pub enum DragState {
     TabMove { Pane: usize, Index: usize, StartX: f32, Moved: bool },
     Thumb { Pane: usize, Grab: f32 },
     MenuThumb { Level: usize, Grab: f32 },
+    PreviewThumb { Grab: f32 },
+    PreviewTrack,
     Text { Target: Hit },
 }
 

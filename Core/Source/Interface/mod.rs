@@ -128,6 +128,8 @@ pub enum Hit {
     SidebarArea,
     Inspector,
     InspectorAction(u8),
+    PreviewTrack,
+    PreviewThumb,
     PaletteRow(u32),
     PaletteInput,
     PromptButton(u8),
@@ -198,6 +200,13 @@ impl Hit {
             Hit::Address { .. } | Hit::Filter { .. } | Hit::PaletteInput | Hit::PromptInput => CursorShape::Text,
             Hit::HeaderResize { .. } | Hit::Split(_) => CursorShape::ResizeHorizontal,
             _ => CursorShape::Arrow,
+        }
+    }
+
+    pub fn WheelTarget(self) -> Hit {
+        match self {
+            Hit::PreviewTrack | Hit::PreviewThumb => Hit::Inspector,
+            Other => Other,
         }
     }
 }
